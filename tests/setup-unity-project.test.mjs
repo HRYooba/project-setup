@@ -763,3 +763,17 @@ test("状態ファイルの記録に .. を含む名前があっても、.claude
 
   assert.ok(existsSync(victim), "記録の名前を辿って .claude の外を消した");
 });
+
+test("CLAUDE.md のローカル Unity Accelerator 手順は呼び口がある PC に限り、失敗で作業を止めない", () => {
+  // 配備先の多くは Accelerator 未導入の PC と CI。呼び口の有無を条件にしないと、
+  // そこでエージェントが存在しないコマンドを叩いて失敗扱いにする。
+  const md = readFileSync(join(here, "..", "skills", "setup-unity", "templates", "claude-md.md"), "utf8");
+  const section = md.split(/\r?\n/).filter((l) => /Accelerator|unity-accel|cacheServer/.test(l)).join("\n");
+  assert.match(section, /bin\/unity-accel/, "固定パスの呼び口を示していない");
+  assert.match(section, /ある PC でだけ/, "導入済み PC に限っていない");
+  assert.match(section, /CI では何もせず/, "CI で何もしないことを書いていない");
+  assert.match(section, /acquire --id <作業ID>/);
+  assert.match(section, /release --id <作業ID>/);
+  assert.match(section, /失敗しても Unity の作業は続ける/);
+  assert.match(section, /-cacheServerWaitForConnection 10000 -cacheServerWaitForUploadCompletion/);
+});

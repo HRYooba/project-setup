@@ -11,14 +11,14 @@
 //   - install plan の読み取り専用出力
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers.mjs";
-/* global process */
+/* global process, setTimeout */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CLI = join(here, "..", "skills", "setup-unity", "accelerator", "cli.mjs");
@@ -54,7 +54,9 @@ const pIdx = args.indexOf("--persist");
 const persistDir = pIdx !== -1 ? args[pIdx + 1] : process.env.UNITY_ACCELERATOR_PERSIST;
 const cfg = JSON.parse(readFileSync(join(persistDir, "unity-accelerator.cfg"), "utf8"));
 
+// 死活確認の接続は即 destroy されるので RST が返る。拾わないとスタブが落ちる。
 const tcpServer = net.createServer((socket) => {
+  socket.on("error", () => {});
   socket.end();
 });
 const httpServer = http.createServer((req, res) => {
@@ -352,4 +354,250 @@ test("CLI 4 分岐診断（not-installed / partial / configured / external-confl
     )
   );
   assert.equal(forcedCfg.config.maxCacheBytes, 60 * 1024 ** 3);
+});
+
+// ---- 固定パスのラッパー・PID なしリース・アイドル自動停止ウォッチドッグ ----
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+function probePort(port) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(500, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+async function waitFor(check, { timeoutMs = 15_000, intervalMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await sleep(intervalMs);
+  }
+  return false;
+}
+
+/** スタブ Accelerator 用の隔離ホームを作り、短いアイドル秒数で設定する。 */
+async function setupIsolatedHome(prefix, { idleTimeoutSec }) {
+  const home = tempDir(prefix);
+  const stubBinary = createStubAcceleratorBinary(tempDir(`${prefix}stub-`));
+  const protoPort = await allocateFreePort();
+  const httpPort = await allocateFreePort();
+  const env = {
+    UNITY_ACCELERATOR_HOME: home,
+    UNITY_ACCELERATOR_MOCK_REGISTRY: join(home, "mock-registry.json"),
+    UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none",
+    UNITY_ACCELERATOR_MOCK_SERVICE: "disabled",
+  };
+  runCli(
+    [
+      "config",
+      "set",
+      "--binary",
+      stubBinary,
+      "--port",
+      String(protoPort),
+      "--http-port",
+      String(httpPort),
+      "--idle-timeout-sec",
+      String(idleTimeoutSec),
+      "--json",
+    ],
+    env
+  );
+  return { home, env, protoPort };
+}
+
+/** テストが起こしたスタブ Accelerator とウォッチドッグを確実に落とす。 */
+function killLeftovers(home, pids = []) {
+  for (const file of ["server.json", "watchdog.json"]) {
+    try {
+      pids.push(JSON.parse(readFileSync(join(home, "runtime", file), "utf8")).pid);
+    } catch {
+      // 無い
+    }
+  }
+  for (const pid of pids) {
+    if (!Number.isInteger(pid)) continue;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // already exited
+    }
+  }
+}
+
+test("config set は固定パスのラッパーと CLI の複製を置く（--dry-run は書かない・冪等・旧版は診断で検知）", () => {
+  const home = tempDir("ua-wrapper-");
+  const env = {
+    UNITY_ACCELERATOR_HOME: home,
+    UNITY_ACCELERATOR_MOCK_REGISTRY: join(home, "mock-registry.json"),
+    UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none",
+    UNITY_ACCELERATOR_MOCK_SERVICE: "none",
+    UNITY_ACCELERATOR_MOCK_BINARY: "missing",
+  };
+  const cmdPath = join(home, "bin", "unity-accel.cmd");
+  const shPath = join(home, "bin", "unity-accel");
+
+  const dry = JSON.parse(runCli(["config", "set", "--dry-run", "--json"], env));
+  assert.equal(dry.wrapper.action, "created");
+  assert.equal(dry.wrapper.dryRun, true);
+  assert.equal(existsSync(cmdPath), false, "--dry-run でラッパーを書いた");
+  assert.equal(existsSync(join(home, "app")), false, "--dry-run で CLI を複製した");
+
+  const created = JSON.parse(runCli(["config", "set", "--json"], env));
+  assert.equal(created.wrapper.action, "created");
+  assert.equal(created.wrapper.current, true);
+  assert.equal(created.wrapper.cmdPath, cmdPath);
+  assert.ok(existsSync(shPath));
+  assert.ok(existsSync(join(home, "app", "cli.mjs")));
+  assert.ok(existsSync(join(home, "app", "lib", "watchdog.mjs")));
+  // プラグインのキャッシュはバージョン別で動くので、ラッパーは絶対パスを埋めず app を相対で指す
+  assert.match(readFileSync(cmdPath, "utf8"), /%~dp0\.\.\\app\\cli\.mjs/);
+  assert.match(readFileSync(shPath, "utf8"), /\$\(dirname "\$0"\)\/\.\.\/app\/cli\.mjs/);
+
+  assert.equal(JSON.parse(runCli(["config", "set", "--json"], env)).wrapper.action, "unchanged");
+
+  // 複製した CLI がラッパー経由で動く（既定ホームは UNITY_ACCELERATOR_HOME で隔離）
+  if (process.platform === "win32") {
+    const res = spawnSync("cmd.exe", ["/d", "/c", cmdPath, "leases", "list", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+      timeout: 20_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout).activeLeases, []);
+  } else {
+    const res = spawnSync("sh", [shPath, "leases", "list", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+      timeout: 20_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout).activeLeases, []);
+  }
+
+  const fresh = JSON.parse(runCli(["status", "--json"], env));
+  assert.equal(fresh.diagnosis.checks.wrapperCurrent, true);
+
+  // プラグイン更新で CLI が変わった状態（複製のハッシュがずれる）は partial の wrapper として挙がる
+  writeFileSync(join(home, "app", "runtime.json"), JSON.stringify({ sourceHash: "old" }), "utf8");
+  const stale = JSON.parse(runCli(["status", "--json"], env));
+  assert.equal(stale.wrapper.current, false);
+  assert.ok(stale.diagnosis.missing.some((m) => m.code === "wrapper"));
+  assert.equal(JSON.parse(runCli(["config", "set", "--json"], env)).wrapper.action, "updated");
+});
+
+test("--pid 無しの acquire は TTL だけのリースになり、CLI 終了後も有効で TTL 超過で回収される", async () => {
+  const home = tempDir("ua-pidless-");
+  const env = { UNITY_ACCELERATOR_HOME: home, UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none" };
+
+  const acq = JSON.parse(runCli(["acquire", "--id", "wt-a", "--no-start", "--ttl-min", "0.03", "--json"], env));
+  assert.equal(acq.lease.lease.pid, null);
+  assert.equal(acq.watchdog.action, "not-applicable");
+
+  const listed = JSON.parse(runCli(["leases", "list", "--json"], env));
+  assert.deepEqual(
+    listed.activeLeases.map((l) => l.leaseId),
+    ["wt-a"],
+    "acquire した CLI の終了でリースが回収された"
+  );
+
+  await sleep(2200);
+  const expired = JSON.parse(runCli(["leases", "list", "--json"], env));
+  assert.equal(expired.activeLeases.length, 0);
+  assert.ok(expired.reaped.some((r) => r.leaseId === "wt-a" && r.reason === "expired"));
+});
+
+test("ウォッチドッグ: release を呼ばずに作業プロセスが落ちても、アイドル秒数経過で自動停止して自身も終了する", async () => {
+  const { home, env, protoPort } = await setupIsolatedHome("ua-wd-crash-", { idleTimeoutSec: 1 });
+  const worker = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  const pids = [worker.pid];
+  try {
+    const acq = JSON.parse(runCli(["acquire", "--id", "crashy", "--pid", String(worker.pid), "--json"], env));
+    assert.equal(acq.server.action, "started");
+    assert.equal(acq.watchdog.action, "spawned");
+    const watchdogPid = acq.watchdog.pid;
+    pids.push(acq.server.pid, watchdogPid);
+
+    // 作業プロセスが生きている（有効リースがある）間は止めない
+    await sleep(2500);
+    assert.equal(await probePort(protoPort), true, "有効リースがあるのに停止した");
+
+    // release を呼ばずに作業プロセスが落ちる → 陳腐化リース回収 → アイドル 1 秒で停止
+    worker.kill();
+    assert.ok(await waitFor(async () => !(await probePort(protoPort))), "アイドル自動停止しなかった");
+    assert.ok(await waitFor(() => !isAlive(watchdogPid)), "停止後にウォッチドッグが残った");
+    assert.equal(existsSync(join(home, "runtime", "watchdog.json")), false);
+    assert.equal(existsSync(join(home, "runtime", "server.json")), false);
+  } finally {
+    killLeftovers(home, pids);
+  }
+});
+
+test("ウォッチドッグ: Unity.exe が稼働中なら止めず、明示 stop で Accelerator を止めるとウォッチドッグも終了する", async () => {
+  const { home, env, protoPort } = await setupIsolatedHome("ua-wd-unity-", { idleTimeoutSec: 1 });
+  const unityEnv = { ...env, UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "88888" };
+  const pids = [];
+  try {
+    const acq = JSON.parse(runCli(["acquire", "--id", "editor", "--json"], unityEnv));
+    assert.equal(acq.watchdog.action, "spawned");
+    const watchdogPid = acq.watchdog.pid;
+    pids.push(acq.server.pid, watchdogPid);
+
+    // 2 回目の acquire はウォッチドッグを増やさない
+    const again = JSON.parse(runCli(["acquire", "--id", "editor-2", "--json"], unityEnv));
+    assert.equal(again.watchdog.action, "already-running");
+    assert.equal(again.watchdog.pid, watchdogPid);
+
+    // リースを返しても Unity.exe が居る間は止めない
+    runCli(["release", "--id", "editor", "--no-stop", "--json"], unityEnv);
+    runCli(["release", "--id", "editor-2", "--no-stop", "--json"], unityEnv);
+    await sleep(3000);
+    assert.equal(await probePort(protoPort), true, "Unity.exe 稼働中に停止した");
+    assert.equal(isAlive(watchdogPid), true);
+
+    // 明示 stop → ウォッチドッグもクリーンに終了する
+    const stopped = JSON.parse(runCli(["stop", "--ignore-unity", "--json"], unityEnv));
+    assert.equal(stopped.action, "stopped");
+    assert.ok(await waitFor(() => !isAlive(watchdogPid), { timeoutMs: 10_000 }), "明示 stop 後にウォッチドッグが残った");
+    assert.equal(existsSync(join(home, "runtime", "watchdog.json")), false);
+  } finally {
+    killLeftovers(home, pids);
+  }
+});
+
+test("ウォッチドッグ: 有効リースが残る間は止めず、release で即停止するとウォッチドッグも終了する", async () => {
+  const { home, env, protoPort } = await setupIsolatedHome("ua-wd-lease-", { idleTimeoutSec: 1 });
+  const pids = [];
+  try {
+    const acq = JSON.parse(runCli(["acquire", "--id", "job", "--json"], env));
+    const watchdogPid = acq.watchdog.pid;
+    pids.push(acq.server.pid, watchdogPid);
+
+    await sleep(3000);
+    assert.equal(await probePort(protoPort), true, "有効リースがあるのに停止した");
+
+    const rel = JSON.parse(runCli(["release", "--id", "job", "--json"], env));
+    assert.equal(rel.server.action, "stopped");
+    assert.ok(await waitFor(() => !isAlive(watchdogPid), { timeoutMs: 10_000 }), "release 後にウォッチドッグが残った");
+  } finally {
+    killLeftovers(home, pids);
+  }
 });

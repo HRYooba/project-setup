@@ -25,6 +25,7 @@ import {
   DEFAULT_LEASE_TTL_MS,
   DEFAULT_LOCK_STALE_MS,
   DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_PIDLESS_LEASE_TTL_MS,
 } from "./constants.mjs";
 import { writeJsonAtomic } from "./config.mjs";
 /* global process, setTimeout */
@@ -216,18 +217,20 @@ export function scanAndReapLeases(
 
     const leaseId = typeof data?.leaseId === "string" ? data.leaseId : name.replace(/\.json$/, "");
     const expiresMs = typeof data?.expiresAt === "string" ? Date.parse(data.expiresAt) : NaN;
+    // pid: null は PID を持たないリース（TTL だけで回収する）。
+    const pidless = data?.pid === null;
     const pid = Number(data?.pid);
 
     let staleReason = null;
     if (!Number.isFinite(expiresMs) || expiresMs <= currentTime) {
       staleReason = "expired";
-    } else if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)) {
+    } else if (!pidless && (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid))) {
       staleReason = "dead-pid";
     }
 
     if (staleReason) {
       if (reap) rmSync(fullPath, { force: true });
-      reaped.push({ leaseId, pid: Number.isInteger(pid) ? pid : null, owner: data?.owner ?? null, reason: staleReason });
+      reaped.push({ leaseId, pid: !pidless && Number.isInteger(pid) ? pid : null, owner: data?.owner ?? null, reason: staleReason });
     } else {
       activeLeases.push(data);
     }
@@ -236,7 +239,11 @@ export function scanAndReapLeases(
   return { activeLeases, reaped };
 }
 
-/** リースを取得（同一 leaseId なら冪等に更新）する。 */
+/**
+ * リースを取得（同一 leaseId なら冪等に更新）する。
+ * pid: null は PID を持たないリース。生死を PID で測れない呼び出し元（すぐ終わる CLI 経由）用で、
+ * TTL 超過か release でだけ消える。
+ */
 export async function acquireLease(
   paths,
   {
@@ -244,15 +251,15 @@ export async function acquireLease(
     pid = process.pid,
     owner = "session",
     projectPath = null,
-    ttlMs = DEFAULT_LEASE_TTL_MS,
+    ttlMs = pid === null ? DEFAULT_PIDLESS_LEASE_TTL_MS : DEFAULT_LEASE_TTL_MS,
     now = () => Date.now(),
     isPidAlive = defaultIsPidAlive,
     lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
   }
 ) {
   const validId = validateLeaseId(leaseId);
-  const pidNum = Number(pid);
-  if (!Number.isInteger(pidNum) || pidNum <= 0) {
+  const pidNum = pid === null ? null : Number(pid);
+  if (pidNum !== null && (!Number.isInteger(pidNum) || pidNum <= 0)) {
     throw new Error(`pid が不正です: ${pid}`);
   }
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) {

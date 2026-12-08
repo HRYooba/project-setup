@@ -1,10 +1,12 @@
 // PC 単位の Unity Accelerator 導入・設定状態を 4 分岐で診断するモジュール。
 //
 // 4 分岐の定義:
-//   1. configured        — 導入・設定済み（バイナリあり + サービス無効/未登録 + 設定一致 + Unity グローバル設定一致）→ スキップして 1 行報告
+//   1. configured        — 導入・設定済み（バイナリあり + サービス無効/未登録 + 設定一致 + Unity グローバル設定一致
+//                          + 固定パスのラッパーが現行の CLI を指している）→ スキップして 1 行報告
 //   2. external-conflict — 管理外の既存環境あり（別 IP の共有サーバが Enabled、または Windows サービスが稼働中/自動起動、
 //                          または管理外プロセスがポート占有）→ 上書きせず警告してスキップ（--force 時のみ上書き許可）
 //   3. partial           — 一部未設定（競合は無いが一部のみ導入/設定済み）→ 不足分だけを冪等に適用
+//                          （ラッパーの未配置・旧版は config set で補える）
 //   4. not-installed     — 未導入 → 公式インストーラ導入 + サービス停止/無効化 + 設定生成 + Unity グローバル設定適用
 //
 // 依存なし（Node 標準のみ）。
@@ -47,6 +49,7 @@ export function diagnoseSetupState({
   service = null,
   server = null,
   editorPrefs = null,
+  wrapper = null,
 }) {
   const expectedEndpoint = `${config.host}:${config.port}`;
   const conflicts = [];
@@ -89,12 +92,15 @@ export function diagnoseSetupState({
   const editorPrefsApplied =
     !editorPrefs?.supported || (Boolean(editorPrefs.enabled) && editorPrefs.endpoint === expectedEndpoint);
 
+  const wrapperCurrent = Boolean(wrapper?.installed && wrapper.current);
+
   const checks = {
     binaryInstalled,
     serviceNonResident,
     managerConfigured,
     acceleratorCfgSynced,
     editorPrefsApplied,
+    wrapperCurrent,
   };
 
   const missing = [];
@@ -120,6 +126,15 @@ export function diagnoseSetupState({
     missing.push({
       code: "editor-prefs",
       detail: `Unity グローバル Cache Server 設定（${expectedEndpoint}）が未反映です`,
+    });
+  }
+
+  if (!wrapperCurrent) {
+    missing.push({
+      code: "wrapper",
+      detail: wrapper?.installed
+        ? `固定パスのラッパー（${wrapper.cmdPath}）が指す CLI が現行版と異なります（config set で更新）`
+        : `固定パスのラッパー（${wrapper?.cmdPath ?? "<home>/bin/unity-accel.cmd"}）が未配置です（config set で配置）`,
     });
   }
 
@@ -150,6 +165,7 @@ export function diagnoseSetupState({
   const hasAnyPiece =
     binaryInstalled ||
     managerConfigured ||
+    Boolean(wrapper?.installed) ||
     Boolean(acceleratorConfig) ||
     Boolean(service?.supported && service.installed) ||
     Boolean(editorPrefs?.supported && editorPrefs.enabled && editorPrefs.endpoint === expectedEndpoint);

@@ -18,21 +18,41 @@ const BASE_CONFIG = {
   binaryPath: "C:\\Program Files\\Unity\\accelerator\\unity-accelerator.exe",
 };
 
-test("分岐 1 (configured): バイナリあり・サービス無効・設定一致・グローバル設定一致ならスキップ", () => {
-  const res = diagnoseSetupState({
-    config: BASE_CONFIG,
-    managerConfigExists: true,
-    acceleratorConfig: { IP: "127.0.0.1", ProtobufPort: 10080, HTTPPort: 18080 },
-    binary: { found: true, path: BASE_CONFIG.binaryPath },
-    service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "DISABLED" },
-    server: { status: "stopped" },
-    editorPrefs: { supported: true, enabled: true, endpoint: "127.0.0.1:10080" },
-  });
+const WRAPPER_CMD = "C:\\ua\\bin\\unity-accel.cmd";
+const WRAPPER_CURRENT = { installed: true, current: true, cmdPath: WRAPPER_CMD };
+const WRAPPER_STALE = { installed: true, current: false, cmdPath: WRAPPER_CMD };
+const WRAPPER_ABSENT = { installed: false, current: false, cmdPath: WRAPPER_CMD };
+
+const CONFIGURED_INPUT = {
+  config: BASE_CONFIG,
+  managerConfigExists: true,
+  acceleratorConfig: { IP: "127.0.0.1", ProtobufPort: 10080, HTTPPort: 18080 },
+  binary: { found: true, path: BASE_CONFIG.binaryPath },
+  service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "DISABLED" },
+  server: { status: "stopped" },
+  editorPrefs: { supported: true, enabled: true, endpoint: "127.0.0.1:10080" },
+  wrapper: WRAPPER_CURRENT,
+};
+
+test("分岐 1 (configured): バイナリあり・サービス無効・設定一致・グローバル設定一致・ラッパー現行ならスキップ", () => {
+  const res = diagnoseSetupState(CONFIGURED_INPUT);
 
   assert.equal(res.state, SETUP_STATE.CONFIGURED);
   assert.equal(res.action, SETUP_ACTION.SKIP_CONFIGURED);
   assert.deepEqual(res.conflicts, []);
   assert.deepEqual(res.missing, []);
+});
+
+test("分岐 3 (partial): 他が揃っていてもラッパーが未配置・旧版なら wrapper だけを不足に挙げる", () => {
+  for (const wrapper of [WRAPPER_ABSENT, WRAPPER_STALE, null]) {
+    const res = diagnoseSetupState({ ...CONFIGURED_INPUT, wrapper });
+    assert.equal(res.state, SETUP_STATE.PARTIAL, `wrapper=${JSON.stringify(wrapper)}`);
+    assert.deepEqual(
+      res.missing.map((m) => m.code),
+      ["wrapper"]
+    );
+    assert.equal(res.checks.wrapperCurrent, false);
+  }
 });
 
 test("分岐 2a (external-conflict): 別 IP の共有 Cache Server が Enabled なら上書きせず警告スキップ", () => {
@@ -106,7 +126,7 @@ test("分岐 3 (partial): 競合なしでバイナリのみ導入済み等なら
   assert.equal(res.state, SETUP_STATE.PARTIAL);
   assert.equal(res.action, SETUP_ACTION.APPLY_MISSING);
   const codes = res.missing.map((m) => m.code);
-  assert.deepEqual(codes, ["service-not-disabled", "manager-config", "accelerator-config", "editor-prefs"]);
+  assert.deepEqual(codes, ["service-not-disabled", "manager-config", "accelerator-config", "editor-prefs", "wrapper"]);
 });
 
 test("分岐 4 (not-installed): 未導入かつ競合なしなら全体導入フローへ分類する", () => {
@@ -124,4 +144,5 @@ test("分岐 4 (not-installed): 未導入かつ競合なしなら全体導入フ
   assert.equal(res.action, SETUP_ACTION.INSTALL_ALL);
   assert.ok(res.missing.some((m) => m.code === "binary"));
   assert.ok(res.missing.some((m) => m.code === "editor-prefs"));
+  assert.ok(res.missing.some((m) => m.code === "wrapper"));
 });
