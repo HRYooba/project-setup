@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CACHE_SERVER2_MODE } from "../skills/unity-accelerator/lib/constants.mjs";
+import { CACHE_SERVER2_MODE } from "../skills/setup-unity/accelerator/lib/constants.mjs";
 import {
   IP_VALUE_NAME,
   MODE_VALUE_NAME,
@@ -18,7 +18,7 @@ import {
   readGlobalCacheServerSettings,
   unityEditorPrefsHash,
   unityEditorPrefsValueName,
-} from "../skills/unity-accelerator/lib/registry.mjs";
+} from "../skills/setup-unity/accelerator/lib/registry.mjs";
 import { tempDir } from "./helpers.mjs";
 
 test("Unity EditorPrefs の djb2 XOR ハッシュは Unity 6 実機レジストリ値名と完全一致する", () => {
@@ -90,4 +90,49 @@ test("ファイル永続化モックバックエンドで別呼び出し間も�
   assert.equal(state.endpoint, "127.0.0.1:10080");
 
   assert.throws(() => applyGlobalCacheServerSettings(b2, { endpoint: "not-a-valid-endpoint" }), /不正/);
+});
+
+test("別の共有 Cache Server が Enabled(0) なら既定で上書きを拒否し、--force 時のみ上書きする", () => {
+  const backend = createMemoryRegistryBackend();
+  backend.writeDword(MODE_VALUE_NAME, CACHE_SERVER2_MODE.ENABLED);
+  backend.writeBinary(IP_VALUE_NAME, encodeUnityStringBinary("192.168.10.50:10080"));
+
+  // force=false（既定）→ 既存共有サーバを保護してブロック
+  const blocked = applyGlobalCacheServerSettings(backend, { endpoint: "127.0.0.1:10080" });
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.conflict, true);
+  assert.equal(blocked.changed, false);
+  assert.equal(blocked.existingEndpoint, "192.168.10.50:10080");
+  assert.equal(readGlobalCacheServerSettings(backend).endpoint, "192.168.10.50:10080");
+
+  // force=true + dryRun=true → 書き込まず計画だけ返す
+  const dryForced = applyGlobalCacheServerSettings(backend, {
+    endpoint: "127.0.0.1:10080",
+    dryRun: true,
+    force: true,
+  });
+  assert.equal(dryForced.blocked, false);
+  assert.equal(dryForced.forced, true);
+  assert.equal(readGlobalCacheServerSettings(backend).endpoint, "192.168.10.50:10080");
+
+  // force=true → 明示上書きを許可
+  const forced = applyGlobalCacheServerSettings(backend, {
+    endpoint: "127.0.0.1:10080",
+    force: true,
+  });
+  assert.equal(forced.blocked, false);
+  assert.equal(forced.forced, true);
+  assert.equal(forced.overwroteEndpoint, "192.168.10.50:10080");
+  assert.equal(readGlobalCacheServerSettings(backend).endpoint, "127.0.0.1:10080");
+});
+
+test("別 IP が残っていても Mode=Disabled(1) なら競合扱いせず適用できる", () => {
+  const backend = createMemoryRegistryBackend();
+  backend.writeDword(MODE_VALUE_NAME, CACHE_SERVER2_MODE.DISABLED);
+  backend.writeBinary(IP_VALUE_NAME, encodeUnityStringBinary("192.168.10.50:10080"));
+
+  const applied = applyGlobalCacheServerSettings(backend, { endpoint: "127.0.0.1:10080" });
+  assert.equal(applied.blocked, false);
+  assert.equal(applied.changed, true);
+  assert.equal(readGlobalCacheServerSettings(backend).endpoint, "127.0.0.1:10080");
 });

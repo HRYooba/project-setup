@@ -12,8 +12,21 @@ import { existsSync } from "node:fs";
 import { OFFICIAL_INSTALLER } from "./constants.mjs";
 /* global process */
 
-/** PATH または指定パスから unity-accelerator バイナリの存在を読み取り専用で確認する。 */
-export function detectInstalledBinary(configuredPath, { platform = process.platform, whichFn = null } = {}) {
+/**
+ * PATH または指定パスから unity-accelerator バイナリの存在を読み取り専用で確認する。
+ * テスト用に環境変数 UNITY_ACCELERATOR_MOCK_BINARY（"missing" またはパス文字列）で差し替え可能。
+ */
+export function detectInstalledBinary(
+  configuredPath,
+  { platform = process.platform, env = process.env, whichFn = null } = {}
+) {
+  if (env.UNITY_ACCELERATOR_MOCK_BINARY !== undefined) {
+    const raw = env.UNITY_ACCELERATOR_MOCK_BINARY.trim();
+    if (!raw || raw.toLowerCase() === "missing") {
+      return { found: false, path: configuredPath || OFFICIAL_INSTALLER.defaultWindowsBinary, source: "mock-missing" };
+    }
+    return { found: true, path: raw, source: "mock-found" };
+  }
   const candidates = [];
   if (configuredPath) candidates.push(configuredPath);
   if (platform === "win32" && configuredPath !== OFFICIAL_INSTALLER.defaultWindowsBinary) {
@@ -46,12 +59,34 @@ export function detectInstalledBinary(configuredPath, { platform = process.platf
   return { found: false, path: configuredPath || OFFICIAL_INSTALLER.defaultWindowsBinary, source: "missing" };
 }
 
-/** Windows サービス "Unity Accelerator" の登録・起動状態を読み取り専用で確認する。 */
+/**
+ * Windows サービス "Unity Accelerator" の登録・起動状態を読み取り専用で確認する。
+ * テスト用に環境変数 UNITY_ACCELERATOR_MOCK_SERVICE（none / disabled / running / auto-stopped / demand-stopped）で差し替え可能。
+ */
 export function inspectWindowsService({
   platform = process.platform,
+  env = process.env,
   serviceName = OFFICIAL_INSTALLER.windowsServiceName,
   queryFn = null,
 } = {}) {
+  if (env.UNITY_ACCELERATOR_MOCK_SERVICE !== undefined) {
+    const mode = env.UNITY_ACCELERATOR_MOCK_SERVICE.trim().toLowerCase();
+    if (mode === "none" || mode === "") {
+      return { supported: true, serviceName, installed: false, running: false, startType: null };
+    }
+    if (mode === "disabled") {
+      return { supported: true, serviceName, installed: true, running: false, startType: "DISABLED" };
+    }
+    if (mode === "running") {
+      return { supported: true, serviceName, installed: true, running: true, startType: "AUTO_START" };
+    }
+    if (mode === "auto-stopped") {
+      return { supported: true, serviceName, installed: true, running: false, startType: "AUTO_START" };
+    }
+    if (mode === "demand-stopped") {
+      return { supported: true, serviceName, installed: true, running: false, startType: "DEMAND_START" };
+    }
+  }
   if (platform !== "win32") {
     return { supported: false, installed: false, running: false, startType: null };
   }
@@ -123,8 +158,8 @@ export function buildInstallPlan(config, opts = {}) {
       step: 5,
       title: "マネージャ設定・unity-accelerator.cfg・Unity グローバル設定を適用",
       command:
-        `node "<plugin>/skills/unity-accelerator/cli.mjs" config set --binary "${installDir}\\unity-accelerator.exe" --max-gb 50 && ` +
-        `node "<plugin>/skills/unity-accelerator/cli.mjs" editor-prefs apply --endpoint "${config.host}:${config.port}"`,
+        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" config set --binary "${installDir}\\unity-accelerator.exe" --max-gb 50 && ` +
+        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply --endpoint "${config.host}:${config.port}"`,
     },
   ];
 

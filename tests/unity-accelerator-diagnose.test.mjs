@@ -1,0 +1,127 @@
+// unity-accelerator: PC 側セットアップ 4 分岐診断（configured / external-conflict / partial / not-installed）のユニットテスト。
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { GIB } from "../skills/setup-unity/accelerator/lib/constants.mjs";
+import {
+  SETUP_ACTION,
+  SETUP_STATE,
+  diagnoseSetupState,
+} from "../skills/setup-unity/accelerator/lib/diagnose.mjs";
+
+const BASE_CONFIG = {
+  host: "127.0.0.1",
+  port: 10080,
+  httpPort: 18080,
+  maxCacheBytes: 50 * GIB,
+  evictUntilBytes: 40 * GIB,
+  binaryPath: "C:\\Program Files\\Unity\\accelerator\\unity-accelerator.exe",
+};
+
+test("分岐 1 (configured): バイナリあり・サービス無効・設定一致・グローバル設定一致ならスキップ", () => {
+  const res = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: true,
+    acceleratorConfig: { IP: "127.0.0.1", ProtobufPort: 10080, HTTPPort: 18080 },
+    binary: { found: true, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "DISABLED" },
+    server: { status: "stopped" },
+    editorPrefs: { supported: true, enabled: true, endpoint: "127.0.0.1:10080" },
+  });
+
+  assert.equal(res.state, SETUP_STATE.CONFIGURED);
+  assert.equal(res.action, SETUP_ACTION.SKIP_CONFIGURED);
+  assert.deepEqual(res.conflicts, []);
+  assert.deepEqual(res.missing, []);
+});
+
+test("分岐 2a (external-conflict): 別 IP の共有 Cache Server が Enabled なら上書きせず警告スキップ", () => {
+  const res = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: false,
+    acceleratorConfig: null,
+    binary: { found: false, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: false, running: false, startType: null },
+    server: { status: "stopped" },
+    editorPrefs: { supported: true, enabled: true, endpoint: "10.0.0.25:10080" },
+  });
+
+  assert.equal(res.state, SETUP_STATE.EXTERNAL_CONFLICT);
+  assert.equal(res.action, SETUP_ACTION.SKIP_EXTERNAL_CONFLICT);
+  assert.ok(res.conflicts.some((c) => c.code === "external-editor-prefs"));
+});
+
+test("分岐 2b (external-conflict): Windows サービスが稼働中または自動起動なら上書きせず警告スキップ", () => {
+  const runningSvc = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: true,
+    acceleratorConfig: { IP: "127.0.0.1", ProtobufPort: 10080 },
+    binary: { found: true, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: true, startType: "AUTO_START" },
+    server: { status: "running-external" },
+    editorPrefs: { supported: true, enabled: true, endpoint: "127.0.0.1:10080" },
+  });
+  assert.equal(runningSvc.state, SETUP_STATE.EXTERNAL_CONFLICT);
+  assert.ok(runningSvc.conflicts.some((c) => c.code === "external-windows-service"));
+
+  const autoStoppedSvc = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: false,
+    acceleratorConfig: null,
+    binary: { found: true, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "AUTO_START" },
+    server: { status: "stopped" },
+    editorPrefs: { supported: true, enabled: false, endpoint: null },
+  });
+  assert.equal(autoStoppedSvc.state, SETUP_STATE.EXTERNAL_CONFLICT);
+  assert.ok(autoStoppedSvc.conflicts.some((c) => c.code === "external-windows-service"));
+});
+
+test("分岐 2c (external-conflict): 未設定状態で管理外プロセスが 127.0.0.1:10080 を占有していれば競合", () => {
+  const res = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: false,
+    acceleratorConfig: null,
+    binary: { found: true, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: false, running: false, startType: null },
+    server: { status: "running-external" },
+    editorPrefs: { supported: true, enabled: false, endpoint: null },
+  });
+
+  assert.equal(res.state, SETUP_STATE.EXTERNAL_CONFLICT);
+  assert.ok(res.conflicts.some((c) => c.code === "external-listener"));
+});
+
+test("分岐 3 (partial): 競合なしでバイナリのみ導入済み等なら不足分のみ挙げる", () => {
+  const res = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: false,
+    acceleratorConfig: null,
+    binary: { found: true, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "DEMAND_START" },
+    server: { status: "stopped" },
+    editorPrefs: { supported: true, enabled: false, endpoint: null },
+  });
+
+  assert.equal(res.state, SETUP_STATE.PARTIAL);
+  assert.equal(res.action, SETUP_ACTION.APPLY_MISSING);
+  const codes = res.missing.map((m) => m.code);
+  assert.deepEqual(codes, ["service-not-disabled", "manager-config", "accelerator-config", "editor-prefs"]);
+});
+
+test("分岐 4 (not-installed): 未導入かつ競合なしなら全体導入フローへ分類する", () => {
+  const res = diagnoseSetupState({
+    config: BASE_CONFIG,
+    managerConfigExists: false,
+    acceleratorConfig: null,
+    binary: { found: false, path: BASE_CONFIG.binaryPath },
+    service: { supported: true, serviceName: "Unity Accelerator", installed: false, running: false, startType: null },
+    server: { status: "stopped" },
+    editorPrefs: { supported: true, enabled: false, endpoint: null },
+  });
+
+  assert.equal(res.state, SETUP_STATE.NOT_INSTALLED);
+  assert.equal(res.action, SETUP_ACTION.INSTALL_ALL);
+  assert.ok(res.missing.some((m) => m.code === "binary"));
+  assert.ok(res.missing.some((m) => m.code === "editor-prefs"));
+});

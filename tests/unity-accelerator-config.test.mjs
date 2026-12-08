@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { GIB } from "../skills/unity-accelerator/lib/constants.mjs";
+import { GIB } from "../skills/setup-unity/accelerator/lib/constants.mjs";
 import {
   acceleratorCfgPath,
   formatBytes,
   loadManagerConfig,
   parseByteSize,
   saveManagerAndAcceleratorConfig,
-} from "../skills/unity-accelerator/lib/config.mjs";
+} from "../skills/setup-unity/accelerator/lib/config.mjs";
 import { tempDir } from "./helpers.mjs";
 
 test("既定設定は 127.0.0.1:10080 / HTTP 18080 / 上限 50 GiB / 退避目標 40 GiB", () => {

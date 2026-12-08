@@ -268,20 +268,49 @@ export function readGlobalCacheServerSettings(backend) {
   };
 }
 
-/** Unity グローバル Cache Server 設定を適用する（Enabled = 0 + host:port）。 */
+/**
+ * Unity グローバル Cache Server 設定を適用する（Enabled = 0 + host:port）。
+ *
+ * 既存環境保護ガード:
+ *   既に CacheServer2Mode=Enabled(0) かつ別エンドポイント（例: 社内共有 Cache Server）が
+ *   設定されている場合、force=true が明示されない限り上書きせず blocked=true を返す。
+ */
 export function applyGlobalCacheServerSettings(
   backend,
-  { endpoint = `${DEFAULT_HOST}:${DEFAULT_PORT}`, dryRun = false } = {}
+  { endpoint = `${DEFAULT_HOST}:${DEFAULT_PORT}`, dryRun = false, force = false } = {}
 ) {
   const normalized = normalizeEndpoint(endpoint);
   if (!backend) {
     return {
       supported: false,
+      blocked: false,
+      conflict: false,
       dryRun,
       reason: "この OS では自動レジストリ書き込み未対応です（Unity Preferences > Asset Pipeline から設定してください）。",
     };
   }
   const before = readGlobalCacheServerSettings(backend);
+  const hasExternalEndpoint = Boolean(before.enabled && before.endpoint && before.endpoint !== normalized);
+
+  if (hasExternalEndpoint && !force) {
+    return {
+      supported: true,
+      blocked: true,
+      conflict: true,
+      changed: false,
+      dryRun,
+      keyPath: backend.keyPath,
+      existingEndpoint: before.endpoint,
+      requestedEndpoint: normalized,
+      reason:
+        `管理外の Unity グローバル Cache Server（${before.endpoint}）が既に有効なため上書きしません` +
+        `（上書きする場合は --force を指定してください）。`,
+      operations: [],
+      before,
+      after: before,
+    };
+  }
+
   const encodedIp = encodeUnityStringBinary(normalized);
   const operations = [
     { action: "set", name: MODE_VALUE_NAME, type: "DWord", value: CACHE_SERVER2_MODE.ENABLED },
@@ -298,9 +327,15 @@ export function applyGlobalCacheServerSettings(
     backend.writeDword(MODE_VALUE_NAME, CACHE_SERVER2_MODE.ENABLED);
     backend.writeBinary(IP_VALUE_NAME, encodedIp);
   }
-  const after = dryRun ? { ...before, enabled: true, modeValue: CACHE_SERVER2_MODE.ENABLED, endpoint: normalized } : readGlobalCacheServerSettings(backend);
+  const after = dryRun
+    ? { ...before, enabled: true, modeValue: CACHE_SERVER2_MODE.ENABLED, endpoint: normalized }
+    : readGlobalCacheServerSettings(backend);
   return {
     supported: true,
+    blocked: false,
+    conflict: false,
+    forced: hasExternalEndpoint && force,
+    overwroteEndpoint: hasExternalEndpoint && force ? before.endpoint : null,
     dryRun,
     changed: !alreadyMatches,
     keyPath: backend.keyPath,

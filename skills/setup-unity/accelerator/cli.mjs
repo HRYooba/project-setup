@@ -49,6 +49,7 @@ import {
   stopServer,
 } from "./lib/process.mjs";
 import { cleanCache, getCacheStatus } from "./lib/cache.mjs";
+import { diagnoseSetupState, isExternalWindowsService } from "./lib/diagnose.mjs";
 import { buildInstallPlan, detectInstalledBinary, inspectWindowsService } from "./lib/installer.mjs";
 /* global process, console */
 
@@ -162,7 +163,9 @@ export async function runCli(argv = process.argv.slice(2)) {
   const homeDir = opts.home || undefined;
 
   if (cmd === "status") {
-    const { paths, config, warnings } = loadManagerConfig(homeDir);
+    const { paths, config, warnings, exists: managerConfigExists } = loadManagerConfig(homeDir);
+    const cfgPath = acceleratorCfgPath(config);
+    const acceleratorConfig = existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
     const binary = detectInstalledBinary(config.binaryPath);
     const service = inspectWindowsService();
     const server = await getServerStatus(paths, config);
@@ -171,9 +174,33 @@ export async function runCli(argv = process.argv.slice(2)) {
     const backend = resolveRegistryBackend();
     const editorPrefs = readGlobalCacheServerSettings(backend);
     const cache = await getCacheStatus(paths, config);
-    const payload = { paths: { home: paths.home }, config, warnings, binary, service, server, leases, unityProcesses, editorPrefs, cache };
+    const diagnosis = diagnoseSetupState({
+      config,
+      managerConfigExists,
+      acceleratorConfig,
+      binary,
+      service,
+      server,
+      editorPrefs,
+    });
+    const payload = {
+      paths: { home: paths.home },
+      config,
+      warnings,
+      binary,
+      service,
+      server,
+      leases,
+      unityProcesses,
+      editorPrefs,
+      cache,
+      diagnosis,
+    };
     emit(payload, opts, (d) =>
       [
+        `診断: ${d.diagnosis.state} — ${d.diagnosis.summary}`,
+        ...d.diagnosis.conflicts.map((c) => `  [競合] ${c.detail}`),
+        ...d.diagnosis.missing.map((m) => `  [不足] ${m.detail}`),
         `ホーム: ${d.paths.home}`,
         `バイナリ: ${d.binary.found ? `導入済み (${d.binary.path})` : `未導入 (${d.binary.path})`}`,
         d.service.supported
@@ -220,6 +247,22 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     if (sub === "set") {
+      const service = inspectWindowsService();
+      if (isExternalWindowsService(service) && !opts.force) {
+        const blocked = {
+          blocked: true,
+          conflict: true,
+          dryRun: Boolean(opts.dryRun),
+          service,
+          reason:
+            `Windows サービス "${service.serviceName}" が別運用中` +
+            `（running=${service.running}, startType=${service.startType}）のため設定を書き換えません` +
+            "（上書きする場合は --force を指定してください）。",
+        };
+        emit(blocked, opts, (d) => `警告（スキップ）: ${d.reason}`);
+        return 2;
+      }
+
       const patch = {};
       if (opts.cacheDir !== undefined) patch.cacheDir = opts.cacheDir;
       if (opts.persistDir !== undefined) patch.persistDir = opts.persistDir;
@@ -372,17 +415,27 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (sub === "apply") {
       const { config } = loadManagerConfig(homeDir);
       const endpoint = opts.endpoint || `${config.host}:${config.port}`;
-      const res = applyGlobalCacheServerSettings(backend, { endpoint, dryRun: Boolean(opts.dryRun) });
-      emit(res, opts, (d) =>
-        d.supported
-          ? [
-              d.dryRun ? "[dry-run] レジストリは書き換えていません。" : d.changed ? "Unity グローバル Cache Server 設定を適用しました。" : "変更なし（適用済み）。",
-              `キー: ${d.keyPath}`,
-              `エンドポイント: ${d.endpoint}`,
-            ].join("\n")
-          : d.reason
-      );
-      return 0;
+      const res = applyGlobalCacheServerSettings(backend, {
+        endpoint,
+        dryRun: Boolean(opts.dryRun),
+        force: Boolean(opts.force),
+      });
+      emit(res, opts, (d) => {
+        if (!d.supported) return d.reason;
+        if (d.blocked) return `警告（スキップ）: ${d.reason}`;
+        return [
+          d.dryRun
+            ? "[dry-run] レジストリは書き換えていません。"
+            : d.changed
+              ? d.forced
+                ? `Unity グローバル Cache Server 設定を強制上書きしました（旧: ${d.overwroteEndpoint}）。`
+                : "Unity グローバル Cache Server 設定を適用しました。"
+              : "変更なし（適用済み）。",
+          `キー: ${d.keyPath}`,
+          `エンドポイント: ${d.endpoint}`,
+        ].join("\n");
+      });
+      return res.blocked ? 2 : 0;
     }
     if (sub === "disable") {
       const res = disableGlobalCacheServerSettings(backend, {
@@ -404,10 +457,26 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "install") {
     if (sub !== "plan" && sub) throw new Error(`不明な install サブコマンドです: ${sub}（使用可能: plan）`);
-    const { config } = loadManagerConfig(homeDir);
-    const res = buildInstallPlan(config, { installDir: opts.installDir });
+    const { paths, config, exists: managerConfigExists } = loadManagerConfig(homeDir);
+    const cfgPath = acceleratorCfgPath(config);
+    const acceleratorConfig = existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
+    const plan = buildInstallPlan(config, { installDir: opts.installDir });
+    const server = await getServerStatus(paths, config);
+    const editorPrefs = readGlobalCacheServerSettings(resolveRegistryBackend());
+    const diagnosis = diagnoseSetupState({
+      config,
+      managerConfigExists,
+      acceleratorConfig,
+      binary: plan.binary,
+      service: plan.service,
+      server,
+      editorPrefs,
+    });
+    const res = { ...plan, diagnosis };
     emit(res, opts, (d) =>
       [
+        `診断: ${d.diagnosis.state} — ${d.diagnosis.summary}`,
+        ...d.diagnosis.conflicts.map((c) => `  [競合] ${c.detail}`),
         `公式インストーラ: ${d.installerVersion} (${d.releaseDate})`,
         `バイナリ状態: ${d.binary.found ? `導入済み (${d.binary.path})` : `未導入 (${d.binary.path})`}`,
         d.service.supported

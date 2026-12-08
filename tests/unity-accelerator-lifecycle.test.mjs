@@ -21,7 +21,7 @@ import { tempDir } from "./helpers.mjs";
 /* global process */
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CLI = join(here, "..", "skills", "unity-accelerator", "cli.mjs");
+const CLI = join(here, "..", "skills", "setup-unity", "accelerator", "cli.mjs");
 
 /** テスト専用の空き loopback ポートを 1 つ確保して返す。 */
 function allocateFreePort() {
@@ -114,6 +114,7 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
     UNITY_ACCELERATOR_HOME: home,
     UNITY_ACCELERATOR_MOCK_REGISTRY: mockRegPath,
     UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none",
+    UNITY_ACCELERATOR_MOCK_SERVICE: "disabled",
   };
 
   let startedPid = null;
@@ -245,6 +246,7 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
     const plan = JSON.parse(runCli(["install", "plan", "--json"], baseEnv));
     assert.equal(plan.steps.length, 5);
     assert.match(plan.downloadUrl, /unity-accelerator-v1\.6\.19/);
+    assert.match(plan.steps[4].command, /skills\/setup-unity\/accelerator\/cli\.mjs/);
   } finally {
     if (startedPid) {
       try {
@@ -254,4 +256,100 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
       }
     }
   }
+});
+
+test("CLI 4 分岐診断（not-installed / partial / configured / external-conflict）と保護ガード（--force）", async () => {
+  const home = tempDir("ua-diag-cli-");
+  const mockRegPath = join(home, "mock-reg.json");
+  const protoPort = await allocateFreePort();
+  const httpPort = await allocateFreePort();
+
+  const commonEnv = {
+    UNITY_ACCELERATOR_HOME: home,
+    UNITY_ACCELERATOR_MOCK_REGISTRY: mockRegPath,
+    UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none",
+    UNITY_ACCELERATOR_MOCK_SERVICE: "none",
+    UNITY_ACCELERATOR_MOCK_BINARY: "missing",
+  };
+
+  // 1. not-installed
+  const sNotInstalled = JSON.parse(runCli(["status", "--json"], commonEnv));
+  assert.equal(sNotInstalled.diagnosis.state, "not-installed");
+  assert.equal(sNotInstalled.diagnosis.action, "install-all");
+
+  // 2. partial（バイナリのみ存在）
+  const sPartial = JSON.parse(
+    runCli(["status", "--json"], { ...commonEnv, UNITY_ACCELERATOR_MOCK_BINARY: "C:\\fake\\unity-accelerator.exe" })
+  );
+  assert.equal(sPartial.diagnosis.state, "partial");
+  assert.equal(sPartial.diagnosis.action, "apply-missing");
+
+  // 3. 不足分を適用して configured へ到達
+  runCli(
+    ["config", "set", "--port", String(protoPort), "--http-port", String(httpPort), "--max-gb", "50", "--json"],
+    { ...commonEnv, UNITY_ACCELERATOR_MOCK_SERVICE: "disabled" }
+  );
+  runCli(["editor-prefs", "apply", "--endpoint", `127.0.0.1:${protoPort}`, "--json"], commonEnv);
+
+  const sConfigured = JSON.parse(
+    runCli(["status", "--json"], {
+      ...commonEnv,
+      UNITY_ACCELERATOR_MOCK_BINARY: "C:\\fake\\unity-accelerator.exe",
+      UNITY_ACCELERATOR_MOCK_SERVICE: "disabled",
+    })
+  );
+  assert.equal(sConfigured.diagnosis.state, "configured");
+  assert.equal(sConfigured.diagnosis.action, "skip-configured");
+
+  // 4a. external-conflict（別 IP 共有サーバ有効化済み）→ editor-prefs apply は exit 2 でブロック、--force で上書き
+  runCli(["editor-prefs", "apply", "--endpoint", "10.20.30.40:10080", "--force", "--json"], commonEnv);
+  const sConflictIp = JSON.parse(
+    runCli(["status", "--json"], {
+      ...commonEnv,
+      UNITY_ACCELERATOR_MOCK_BINARY: "C:\\fake\\unity-accelerator.exe",
+      UNITY_ACCELERATOR_MOCK_SERVICE: "disabled",
+    })
+  );
+  assert.equal(sConflictIp.diagnosis.state, "external-conflict");
+  assert.ok(sConflictIp.diagnosis.conflicts.some((c) => c.code === "external-editor-prefs"));
+
+  const blockedPref = JSON.parse(
+    runCli(["editor-prefs", "apply", "--endpoint", `127.0.0.1:${protoPort}`, "--json"], commonEnv, { expectStatus: 2 })
+  );
+  assert.equal(blockedPref.blocked, true);
+  assert.equal(blockedPref.existingEndpoint, "10.20.30.40:10080");
+
+  const forcedPref = JSON.parse(
+    runCli(["editor-prefs", "apply", "--endpoint", `127.0.0.1:${protoPort}`, "--force", "--json"], commonEnv)
+  );
+  assert.equal(forcedPref.forced, true);
+  assert.equal(forcedPref.after.endpoint, `127.0.0.1:${protoPort}`);
+
+  // 4b. external-conflict（Windows サービス稼働中）→ config set は exit 2 でブロック、--force で許可
+  const sConflictSvc = JSON.parse(
+    runCli(["status", "--json"], {
+      ...commonEnv,
+      UNITY_ACCELERATOR_MOCK_BINARY: "C:\\fake\\unity-accelerator.exe",
+      UNITY_ACCELERATOR_MOCK_SERVICE: "running",
+    })
+  );
+  assert.equal(sConflictSvc.diagnosis.state, "external-conflict");
+  assert.ok(sConflictSvc.diagnosis.conflicts.some((c) => c.code === "external-windows-service"));
+
+  const blockedCfg = JSON.parse(
+    runCli(
+      ["config", "set", "--max-gb", "60", "--json"],
+      { ...commonEnv, UNITY_ACCELERATOR_MOCK_SERVICE: "running" },
+      { expectStatus: 2 }
+    )
+  );
+  assert.equal(blockedCfg.blocked, true);
+
+  const forcedCfg = JSON.parse(
+    runCli(
+      ["config", "set", "--max-gb", "60", "--force", "--json"],
+      { ...commonEnv, UNITY_ACCELERATOR_MOCK_SERVICE: "running" }
+    )
+  );
+  assert.equal(forcedCfg.config.maxCacheBytes, 60 * 1024 ** 3);
 });

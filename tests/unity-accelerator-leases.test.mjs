@@ -5,14 +5,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { resolvePaths } from "../skills/unity-accelerator/lib/paths.mjs";
+import { resolvePaths } from "../skills/setup-unity/accelerator/lib/paths.mjs";
 import {
   acquireLease,
   evaluateStopSafety,
   listLeases,
   releaseLease,
   validateLeaseId,
-} from "../skills/unity-accelerator/lib/leases.mjs";
+} from "../skills/setup-unity/accelerator/lib/leases.mjs";
 import { tempDir } from "./helpers.mjs";
 
 test("複数セッションの同時 acquire が競合せず全員分のリースが保持される", async () => {
