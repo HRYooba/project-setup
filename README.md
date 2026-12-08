@@ -6,6 +6,7 @@ Claude Code 用のプロジェクト初期セットアップ plugin。次の ski
 |:------|:-----|
 | `setup-github` | GitHub 開発フロー一式を導入する。ブランチ保護（pre-push。既定 ON・質問で外せる）、PR 前レビュー運用（`/code-review` + `/security-review` のソフト指示）、git 運用規約（Git Flow / Conventional Commits）、create-issue skill。任意で Copilot PR 自動レビュー（自動アサイン / watch-pr / resolve-pr）と AGENTS.md 自動生成 |
 | `setup-unity` | Unity 開発規約一式を導入する。rules（Unity 操作 / フォルダ構成 / Hierarchy / アセット命名 / コーディング規約 / テスト）、skills（lint-unity）、agents（unity-linter）、テスト設計・実装ガイド（references）。Unity 操作は **Unity CLI** 固定。コーディング規約を機械で止める Roslyn analyzer と PR ゲートの GitHub Actions も配る。任意でレイヤードアーキテクチャ規約 |
+| `unity-accelerator` | ローカル PC 上の Unity Accelerator（`127.0.0.1:10080`）を非サービス・オンデマンドで導入・設定・起動停止・容量管理（既定 50 GiB）する。Unity グローバル Cache Server 設定（`Unity Editor 5.x` レジストリ）により各 Unity リポジトリ無変更で全案件横断に効かせ、複数セッション共存時のアトミックなリース管理・陳腐化リース回収・稼働中 `Unity.exe` ガードを備える（マシンローカル運用・`sync-setup` 対象外） |
 | `setup-touchdesigner` | TouchDesigner を AI エージェントで開発する一式を導入する。TDMCP 本体（`TDMCP.tox`）を release から取得してプロジェクト直下へ置き、`.mcp.json` へ TDMCP の接続を登録し、CLAUDE.md へ TouchDesigner 操作の方針を配る。`td-*` skill はコンポーネントの Install Skills に任せる |
 | `sync-setup` | プラグインのテンプレート更新に、展開済みリポジトリを追随させる。保存フラグで apply.mjs を再適用し、同期 PR を作成して CI が通れば merge する。UserPromptSubmit hook が最初のプロンプトへ差し込む、または手動で `/sync-setup` を実行する |
 
@@ -52,6 +53,7 @@ scope は `user`（デフォルト）を推奨。全プロジェクトで skill 
 ```
 /project-setup:setup-github
 /project-setup:setup-unity
+/project-setup:unity-accelerator
 /project-setup:setup-touchdesigner
 ```
 
@@ -93,6 +95,10 @@ skills/
     ├─ legacy-skills.mjs … 1.x が直置きした td-* skill の取り除き
     └─ templates/
         └─ claude-md.md … CLAUDE.md へ配る節
+└─ unity-accelerator/   … マシンローカルな Unity Accelerator オンデマンド運用（sync-setup 対象外）
+    ├─ SKILL.md
+    ├─ cli.mjs          … サブコマンド CLI（status / config / acquire / release / start / stop / cache / editor-prefs / install）
+    └─ lib/             … 設定・Unity グローバルレジストリ・アトミックリース・プロセス・キャッシュ・導入計画の各モジュール
 
 analyzers/                … 配布 analyzer の C# ソースとテスト
 ├─ build.mjs              … dotnet build → DLL を templates/project/ へ焼き込み

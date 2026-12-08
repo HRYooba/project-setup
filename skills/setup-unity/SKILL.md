@@ -226,6 +226,7 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
 - **テストはローカルで回す。** 回す順序は
   `CLAUDE.md`（レビューの指摘を反映した後）。到達できる Editor があればそれに走らせ、
   無ければ `unity test` が自分で Editor を起こす
+- **複数 worktree 間のアセット取り込みキャッシュ共有（任意・マシンローカル）**: 同一 PC で複数 worktree / 複数 Unity 案件を扱う場合、`/project-setup:unity-accelerator` でローカル Unity Accelerator（`127.0.0.1:10080`、非サービス・オンデマンド起動）と Unity グローバル設定を導入できる。各リポジトリの `ProjectSettings/EditorSettings.asset` は変更不要（初期値 `m_CacheServerMode: 0` が PC グローバル設定を参照する）
 - coding-standards / architecture / class-catalog の先頭にある `<!-- agents-md: include -->` は、
   setup-github（--pr-copilot）の AGENTS.md 自動生成が「Copilot code review に教える規約」として
   取り込むための目印。setup-github 未導入なら不活性なだけで無害（導入後の次のコミットで自動反映される）
