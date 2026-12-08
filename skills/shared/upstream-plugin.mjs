@@ -263,7 +263,7 @@ function readPluginHooks(dir) {
 // 上流プラグインの hook を配備先の `.claude/settings.json` へ登録する。
 //
 // 自分が入れた handler は `registered`（{ event, matcher, handler } の配列）として呼び手が記録し、
-// 次回はそれと一致するものだけを外してから入れ直す。他人の hook（setup-github の hook や配備先の
+// 次回は今回要らなくなったものだけを外し、足りないものを足す。他人の hook（setup-github の hook や配備先の
 // 独自 hook）には触れない。上流から消えた hook は記録から外れて登録も消える。
 //
 // @param {object|null|undefined} config  readPluginHooks の config。undefined なら上流を読めていないので触らない
@@ -301,8 +301,15 @@ export function registerPluginHooks(claudeDir, config, prevRegistered) {
   const hooks = JSON.parse(before);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-  // 前回入れた handler を外す（matcher も一致するグループからだけ）。空になったグループと event は畳む。
-  for (const r of prev) {
+  const isWanted = (r) => wanted.some((w) => w.event === r.event && w.matcher === r.matcher && same(w.handler, r.handler));
+  const present = (r) =>
+    (Array.isArray(hooks[r.event]) ? hooks[r.event] : []).some(
+      (g) => Array.isArray(g?.hooks) && g.matcher === r.matcher && g.hooks.some((h) => same(h, r.handler))
+    );
+
+  // 前回入れて今回は要らない handler を外す（matcher も一致するグループからだけ）。
+  // 今回も要るものは置いた位置のまま残す（並びが動くと同期のたびに差分が出る）。
+  for (const r of prev.filter((r) => !isWanted(r))) {
     const groups = hooks[r.event];
     if (!Array.isArray(groups)) continue;
     for (const g of groups) {
@@ -312,11 +319,13 @@ export function registerPluginHooks(claudeDir, config, prevRegistered) {
     hooks[r.event] = groups.filter((g) => !Array.isArray(g?.hooks) || g.hooks.length > 0);
     if (hooks[r.event].length === 0) delete hooks[r.event];
   }
-  // 上流のグループ単位で入れ直す（同じ matcher の handler は 1 グループにまとめる）。
+  // 無いものだけを上流のグループ単位で足す（同一の handler が既にあれば二重に入れない）。
   for (const [event, groups] of Object.entries(config ?? {})) {
     for (const g of groups) {
+      const missing = g.hooks.filter((handler) => !present({ event, matcher: g.matcher, handler }));
+      if (!missing.length) continue;
       hooks[event] ??= [];
-      hooks[event].push({ ...(g.matcher !== undefined && { matcher: g.matcher }), hooks: g.hooks });
+      hooks[event].push({ ...(g.matcher !== undefined && { matcher: g.matcher }), hooks: missing });
     }
   }
 
@@ -435,7 +444,7 @@ export function printUpstreamWarnings(result, owner) {
   if (result.unsupported?.length) {
     console.log(`警告: 上流に直置きでは再現できない構成要素があります（配っていません）: ${result.unsupported.join(" ")}`);
     console.log(
-      "  hook は ${CLAUDE_PLUGIN_ROOT} の解決と settings.json への登録が要り、MCP も同様です。" +
+      "  ${CLAUDE_PLUGIN_ROOT} はプラグイン外で解決されず、MCP は登録と実体の置き場がプラグイン前提です。" +
         `プラグインとして入れるか、${owner} 側で明示的に対応するか決めてください。`
     );
   }

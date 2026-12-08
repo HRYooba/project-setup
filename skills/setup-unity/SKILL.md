@@ -50,8 +50,8 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - 伏せる名前は**配った skill から導出する**ので、上流の増減に自動で追随する。上流から消えたものの `off` は取り下げる（値が `"off"` のものだけ）
    - **配備先の settings.json に置く**ので、効くのは Unity 案件だけ
    - **既に値があるなら上書きしない。** `"on"` を明示した配備先は重複を承知の意思表示とみなす
-9. **公式 unity プラグインの hook を登録する** — 上流 `hooks/hooks.json` の各 handler を `{target}/.claude/settings.json` の `hooks` へそのまま足す（現行の上流は SessionStart で「Unity の作業ではまず `using-unity` を読む」を差し込む `echo` だけ）
-   - 入れた handler は `sync-setup-state.json` の `unityPlugin.hooks` に記録し、次回はそれと一致するものだけを外して入れ直す。上流から消えた hook は登録も消える。他の hook（setup-github の hook・配備先の独自 hook）には触れない
+9. **公式 unity プラグインの hook を登録する** — 上流 `hooks/hooks.json` の各 handler を `{target}/.claude/settings.json` の `hooks` へそのまま足す（プラグインとして入れたときと同じ hook が働く）
+   - 入れた handler は `sync-setup-state.json` の `unityPlugin.hooks` に記録し、次回は要らなくなったものだけを外し、足りないものを足す。上流から消えた hook は登録も消える。他の hook（setup-github の hook・配備先の独自 hook）には触れない
    - `${CLAUDE_PLUGIN_ROOT}` を参照する hook はプラグイン外で解決できないので登録せず警告する
 10. **プロジェクト整合性の GitHub Actions** — `.github/workflows/unity-ci.yml`、`.github/actions/setup-unity-cli/`、`.github/scripts/unity-verify.mjs`。`unity projects verify --strict` だけをラッパー経由で走らせる（Editor もライセンスも secret も要らず 10 秒で返る。ラッパーを噛ませる理由は下記「CI について」）。**テストとコンパイル確認は CI でやらない** — Editor を起こすジョブは 1 回 10 分以上かかり PR ゲートに使えないため、ローカルへ移した。CI に残す理由は git の checkout 側にあり、追跡外の実体を持つ `.meta` のような「clone した人の手元で初めて壊れる」欠陥はここでしか出ない
 11. **PC ローカル Unity Accelerator の冪等セットアップ**（Step 2.8・マシンローカル／リポジトリ無変更）— 同一 PC の複数 worktree / 複数 Unity 案件でアセット取り込みキャッシュを共有するため、ローカル Unity Accelerator（`127.0.0.1:10080`・非サービス・上限 50 GiB / 退避目標 40 GiB）と Unity グローバル Cache Server 設定（Windows レジストリ `HKCU\Software\Unity Technologies\Unity Editor 5.x`）を既存環境を保護しながら冪等に整える。各リポジトリの `ProjectSettings/EditorSettings.asset` は初期値 `m_CacheServerMode: 0`（Use global settings）のまま触らない。Accelerator 停止中も Unity は通常のローカル取り込みへ自動フォールバックする
@@ -135,7 +135,7 @@ apply.mjs が次を行う:
 - `.github/workflows/unity-ci.yml` も**書かない**（初回配置と、内容が同じときを除く）。差分があれば現物を維持して「要マージ」として報告する。CI の走らせ方は配備先の事情（LFS を引くか・トリガー・runner）を抱えるため、黙って巻き戻さない。`.github/` の他の配布物（`scripts/unity-verify.mjs` / `actions/setup-unity-cli/action.yml`）と `Assets/Analyzers/**` は無条件に上書きする
 - 公式 unity プラグインを上流から clone（marketplace が pin した sha へ checkout）し、`skills/` `commands/` `agents/` の全件と `LICENSE.md` を `{target}/.claude/` 配下へ配置する（上記 7）
 - `{target}/.claude/settings.json` の `skillOverrides` へ、配った skill 名ぶんの `"unity:<name>": "off"` をマージする（他キーは温存。既に値があれば触らない。settings.json が不正な JSON なら見送って続行する）
-- 上流に `hooks/hooks.json` があれば、その handler を `{target}/.claude/settings.json` の `hooks` へ足す（上記 9。前回入れた分だけを外して入れ直す）
+- 上流に `hooks/hooks.json` があれば、その handler を `{target}/.claude/settings.json` の `hooks` へ足す（上記 9。要らなくなったものだけを外し、足りないものを足す）
 - `{target}/.claude/sync-setup-state.json`（テンプレート自動追随の状態ファイル）へ `setup-unity` キー（適用時の skill 版 = この SKILL.md の `version:`、有効フラグ = `--architecture`、`unityPlugin` = 配った sha と各種名と登録した hook）をマージ記録する（setup-github のキーは温存）。**settings.json へ書くのは `skillOverrides` と公式 unity プラグインの hook だけ**（上記 8・9）。ドリフト検知の hook（SessionStart の `sync-setup-check.mjs` と UserPromptSubmit の `sync-setup-prompt.mjs`）は setup-github が配り、この状態ファイルの全キーを見る。したがって Unity プロジェクトの auto-sync には setup-github の導入も必要
 
 ### Step 2.5: 要マージのファイルを統合する

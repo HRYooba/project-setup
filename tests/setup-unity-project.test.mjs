@@ -830,6 +830,20 @@ test("他の hook は温存する", () => {
   assert.equal(ourHook(readSettings(target)).length, 1);
 });
 
+// setup-github も同じ SessionStart へ後から hook を足す。再適用のたびに並びが動くと同期 PR に
+// 意味の無い差分が出る。
+test("後から足された hook があっても、再適用で並びを動かさない", () => {
+  const target = unityProject();
+  runApply(target);
+  const p = join(target, ".claude", "settings.json");
+  const settings = readSettings(target);
+  settings.hooks.SessionStart.push({ hooks: [{ type: "command", command: "git config core.hooksPath .githooks" }] });
+  writeFileSync(p, JSON.stringify(settings, null, 2) + "\n", "utf8");
+  const before = readFileSync(p, "utf8");
+  runApply(target);
+  assert.equal(readFileSync(p, "utf8"), before, "再適用で settings.json が変わった");
+});
+
 // rules/AGENTS.md は hook と同じ文面を hook の無いクライアントへ運ぶもの。置くと文脈に 2 回載る。
 test("rules/AGENTS.md は配らない", () => {
   const target = unityProject();
