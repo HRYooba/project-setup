@@ -5,7 +5,7 @@ Claude Code 用のプロジェクト初期セットアップ plugin。次の ski
 | skill | 内容 |
 |:------|:-----|
 | `setup-github` | GitHub 開発フロー一式を導入する。ブランチ保護（pre-push。既定 ON・質問で外せる）、PR 前レビュー運用（`/code-review` + `/security-review` のソフト指示）、git 運用規約（Git Flow / Conventional Commits）、create-issue skill。任意で Copilot PR 自動レビュー（自動アサイン / watch-pr / resolve-pr）と AGENTS.md 自動生成 |
-| `setup-unity` | Unity 開発規約一式を導入する。rules（Unity 操作 / フォルダ構成 / Hierarchy / アセット命名 / コーディング規約 / テスト）、skills（lint-unity）、agents（unity-linter）、テスト設計・実装ガイド（references）。Unity 操作は **Unity CLI** 固定。コーディング規約を機械で止める Roslyn analyzer と PR ゲートの GitHub Actions も配る。任意でレイヤードアーキテクチャ規約 |
+| `setup-unity` | Unity 開発規約一式を導入する。rules（Unity 操作 / フォルダ構成 / Hierarchy / アセット命名 / コーディング規約 / テスト）、skills（lint-unity）、agents（unity-linter）、テスト設計・実装ガイド（references）。Unity 操作は **Unity CLI** 固定。コーディング規約を機械で止める Roslyn analyzer と PR ゲートの GitHub Actions も配る。任意でレイヤードアーキテクチャ規約。加えて PC 側のローカル Unity Accelerator（`127.0.0.1:10080`・非サービス・上限 50 GiB）と Unity グローバル Cache Server 設定（GUI 起動でも FBX などの取り込み結果を共有させるユーザー環境変数を含む）を既存環境を保護しつつ冪等に診断・セットアップする（PC 側の設定はリポジトリ無変更・`sync-setup` 対象外。Editor 起動前後に Accelerator を借りて返す手順は CLAUDE.md として配り、導入済み PC でだけ効く） |
 | `setup-touchdesigner` | TouchDesigner を AI エージェントで開発する一式を導入する。TDMCP 本体（`TDMCP.tox`）を release から取得してプロジェクト直下へ置き、`.mcp.json` へ TDMCP の接続を登録し、CLAUDE.md へ TouchDesigner 操作の方針を配る。`td-*` skill はコンポーネントの Install Skills に任せる |
 | `sync-setup` | プラグインのテンプレート更新に、展開済みリポジトリを追随させる。保存フラグで apply.mjs を再適用し、同期 PR を作成して CI が通れば merge する。UserPromptSubmit hook が最初のプロンプトへ差し込む、または手動で `/sync-setup` を実行する |
 
@@ -79,6 +79,9 @@ skills/
 └─ setup-unity/
     ├─ SKILL.md
     ├─ apply.mjs
+    ├─ accelerator/     … PC ローカル Unity Accelerator の診断・冪等セットアップ・オンデマンド管理 CLI（apply.mjs / sync-setup とは分離）
+    │   ├─ cli.mjs      … status / config / acquire / release / start / stop / cache / editor-prefs / install
+    │   └─ lib/         … 4分岐診断・設定・Unity グローバルレジストリ・アトミックリース・プロセス・キャッシュ・導入計画
     └─ templates/
         ├─ claude-md.md … CLAUDE.md へ配る節
         ├─ base/        … 常時導入分（rules / skills / agents）→ .claude/

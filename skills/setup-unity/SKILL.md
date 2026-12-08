@@ -10,10 +10,13 @@ description: >
   公式 unity プラグイン（unity-cli を含む skills / commands / agents）も上流から引いて
   `.claude/` へ直接置く（プラグインとしては入れないので個人マシンのキャッシュに実体が残らず、
   配る sha は marketplace の pin に従う）。
-  Unity 操作は Unity CLI に固定。CLI 本体と com.unity.pipeline が未導入なら入れる。アプリ本体の置き場（既定 `Assets/App/`）、
+  Unity 操作は Unity CLI に固定。CLI 本体と com.unity.pipeline が未導入なら入れる。
+  加えて、リポジトリ無変更のまま全 Unity 案件横断に効く PC 側ローカル Unity Accelerator
+  （`127.0.0.1:10080`・非サービス・上限 50 GiB）と Unity グローバル Cache Server 設定を
+  既存環境を保護しつつ冪等に診断・セットアップする。アプリ本体の置き場（既定 `Assets/App/`）、
   レイヤードアーキテクチャ規約（architecture / class-catalog）の導入有無、レビュー対象を
   そこへ絞るかを実行時に AskUserQuestion で確認する。
-version: 3.22.3
+version: 3.23.0
 argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
 ---
 
@@ -22,7 +25,7 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
 このコマンドは、対象 Unity プロジェクトに次を**冪等に**インストールする（再実行安全）:
 
 1. **rules** — `folder-structure.md` / `hierarchy.md` / `asset-naming.md` / `coding-standards.md`（**規約の機械チェック**・命名・非同期・Reactive・DI・ドキュメントコメント・エラーハンドリング）
-2. **CLAUDE.md** — Unity 操作の方針（CLI 経由 / シリアライズファイルを手編集しない）、`.cs` 変更後のコンパイル確認と `UCS` の読み方、テスト・lint を PR 前に回すタイミング。**Unity CLI の rules は配らない**（使い方は下記 7 が配る `unity-cli` skill が持つ）
+2. **CLAUDE.md** — Unity 操作の方針（CLI 経由 / シリアライズファイルを手編集しない）、`.cs` 変更後のコンパイル確認と `UCS` の読み方、テスト・lint を PR 前に回すタイミング、Editor を起こす前後にローカル Unity Accelerator を借りて返す手順（呼び口がある PC だけ。Step 2.8）。**Unity CLI の rules は配らない**（使い方は下記 7 が配る `unity-cli` skill が持つ）
 3. **lint-unity** — アセット・シーン・Prefab のルール準拠チェック（skill + `unity-linter` agent + チェックリスト）
 4. **Unity CLI 本体と `com.unity.pipeline`**（未導入のとき）— Unity 操作の前提。CLI は winget / brew、Pipeline は `unity pipeline install`
 5. **（architecture モード。質問で「入れる」を選んだ場合）** — レイヤードアーキテクチャ規約（`architecture.md` / `class-catalog.md`）+ レイヤー前提版の folder-structure / coding-standards への差し替え（lint チェックリストは base に統合済み。層依存チェック項目は「architecture 導入時のみ」として base 側に載る）
@@ -44,6 +47,7 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - **配備先の settings.json に置く**ので、効くのは Unity 案件だけ
    - **既に値があるなら上書きしない。** `"on"` を明示した配備先は重複を承知の意思表示とみなす
 10. **プロジェクト整合性の GitHub Actions** — `.github/workflows/unity-ci.yml`、`.github/actions/setup-unity-cli/`、`.github/scripts/unity-verify.mjs`。`unity projects verify --strict` だけをラッパー経由で走らせる（Editor もライセンスも secret も要らず 10 秒で返る。ラッパーを噛ませる理由は下記「CI について」）。**テストとコンパイル確認は CI でやらない** — Editor を起こすジョブは 1 回 10 分以上かかり PR ゲートに使えないため、ローカルへ移した。CI に残す理由は git の checkout 側にあり、追跡外の実体を持つ `.meta` のような「clone した人の手元で初めて壊れる」欠陥はここでしか出ない
+11. **PC ローカル Unity Accelerator の冪等セットアップ**（Step 2.8・マシンローカル／リポジトリ無変更）— 同一 PC の複数 worktree / 複数 Unity 案件でアセット取り込みキャッシュを共有するため、ローカル Unity Accelerator（`127.0.0.1:10080`・非サービス・上限 50 GiB / 退避目標 40 GiB）と Unity グローバル Cache Server 設定（Windows レジストリ `HKCU\Software\Unity Technologies\Unity Editor 5.x`）を既存環境を保護しながら冪等に整える。各リポジトリの `ProjectSettings/EditorSettings.asset` は初期値 `m_CacheServerMode: 0`（Use global settings）のまま触らない。Accelerator 停止中も Unity は通常のローカル取り込みへ自動フォールバックする
 
 ## 前提（満たされていないと skills が動かない）
 
@@ -176,6 +180,49 @@ worktree に展開されてすらいない）。Pipeline の導入は人が `/se
 - **Editor 版が 6.0 未満** / **Safe Mode** / **CLI をこのセッションで入れたばかり** のときは
   この工程を飛ばし、Step 3 で状況に応じた案内をする
 
+### Step 2.8: PC ローカル Unity Accelerator の診断と冪等セットアップ
+
+リポジトリ側（Step 2〜2.7）が完了したあと、この PC の Unity Accelerator 状態を診断し、既存環境を保護しながら冪等にセットアップする（Windows 対象。他 OS は未対応として案内のみ）。
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" status --json
+```
+
+`diagnosis.state` に応じて次の **4 分岐** で処理する:
+
+```mermaid
+flowchart TD
+  S["cli.mjs status --json で PC 状態を診断"] --> Q{"diagnosis.state"}
+  Q -->|"configured"| C1["スキップ（導入・設定済みを 1 行報告）"]
+  Q -->|"external-conflict"| C2["上書きせず警告してスキップ<br/>（明示的な --force 時のみ変更）"]
+  Q -->|"partial"| C3["diagnosis.missing の不足分だけ冪等に適用"]
+  Q -->|"not-installed"| A4{"導入するかユーザーに確認"}
+  A4 -->|"導入する"| C4["install plan で導入 + サービス無効化<br/>+ config set (50 GiB・ラッパー配置) + editor-prefs apply"]
+  A4 -->|"導入しない"| C5["何もしない（Step 3 で見送りを報告）"]
+```
+
+1. **`configured`（導入・設定済み）** — バイナリあり・Windows サービス無効（または未登録）・`127.0.0.1:10080` 設定済み・Unity グローバルレジストリ反映済み・ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` 設定済み・固定パスのラッパー（`<home>/bin/unity-accel(.cmd)`）が現行の CLI を指している。
+   - **何もしない（スキップ）**。Step 3 で「Unity Accelerator: 導入・設定済み（`127.0.0.1:10080`・非サービス・上限 50 GiB）」を 1 行報告するだけにする
+2. **`external-conflict`（管理外の既存環境あり）** — 例: Unity グローバル設定に `127.0.0.1:10080` 以外の社内共有サーバ IP が有効化されている（`external-editor-prefs`）、Windows サービス `UnityAccelerator`（表示名 "Unity Accelerator"。旧版は同名のサービス名）が稼働中／自動起動で別運用されている（`external-windows-service`）、または管理外プロセスがポートを占有している（`external-listener`）。
+   - **上書きせず警告してスキップする**。`config set` と `editor-prefs apply` もコード側で競合を検知して exit 2 で止める。ユーザーが明示的に上書きを指示した場合のみ `--force` を付けて実行する
+3. **`partial`（一部未設定）** — 競合は無く、バイナリ・設定・レジストリ・ラッパーの一部だけが入っている状態。
+   - `diagnosis.missing` に挙がった不足分だけを冪等に適用する:
+     - `binary` → `install plan` に従って導入（導入直後にサービスを停止・無効化）
+     - `service-not-disabled` → `sc.exe stop UnityAccelerator` と `sc.exe config UnityAccelerator start= disabled`（管理者。sc.exe は表示名を受け付けないのでサービス名で指定する）
+     - `manager-config` / `accelerator-config` → `config set --max-gb 50 --evict-gb 40`（`--dry-run` で事前確認可）
+     - `wrapper` だけ → 引数なしの `config set`（固定パスのラッパーと CLI の複製を置き直す。既存のキャッシュ上限などは変えない。プラグイン更新で CLI が変わるたびに挙がる）
+     - `editor-prefs` / `import-result-caching` → `editor-prefs apply --endpoint 127.0.0.1:10080`（`--dry-run` で事前確認可。両方を対で冪等に入れる）
+4. **`not-installed`（未導入）** — 無条件には入れない。先に AskUserQuestion で「worktree 運用・エージェント作業の高速化用にローカル Unity Accelerator を導入しますか？（導入済み PC では自動スキップ、最大 50 GiB 使用）」と確認する。「導入しない」なら何もせず Step 3 で見送りを報告する（配った CLAUDE.md の手順は呼び口が無い PC では何もしないので、見送っても Unity 作業は壊れない）。「導入する」なら以下の順に導入・設定する（管理者権限が必要なインストーラ実行・サービス無効化・ライブレジストリ変更の前はそれぞれ改めて確認を取る）:
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" install plan` で公式インストーラ（`--mode unattended --tls-config none --enable-cdp false --admin-username <名前> --admin-password <実行時にランダム生成>`。unattended ではダッシュボード管理者の資格情報が必須で、無いと exit 1。平文をログやリポジトリに残さない）＋直後の Windows サービス停止・無効化手順を確認して実行。インストーラは管理者権限必須（UAC）で、GUI 実行形式なので `Start-Process -Wait` で待つ
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" config set --max-gb 50 --evict-gb 40`（`127.0.0.1:10080` / HTTP `18080`・`unity-accelerator.cfg` を非破壊マージ生成。固定パスのラッパー `%LOCALAPPDATA%\project-setup\unity-accelerator\bin\unity-accel.cmd`（POSIX シェル用 `bin/unity-accel`）と、それが呼ぶ CLI の複製 `app/` も置く）
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"`、ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` を適用。環境変数は以後に起動したプロセスから効く。起動済みの Unity Hub・シェルは古い環境を引き継ぐので、Step 3 で再起動を案内する。`editor-prefs disable` は値が `1` のときだけ消す）
+
+- **この工程は `apply.mjs` に入れない。** テンプレ同期（`sync-setup`）は sparse worktree で `apply.mjs` を直接走らせるため、PC 側設定を混ぜると各案件の同期 PR と責務が混線する。PC ローカルの Accelerator ツール本体は `skills/setup-unity/accelerator/` に分離しており、対象リポジトリのファイル（`ProjectSettings/EditorSettings.asset` 含む）は一切変更しない
+- **オンデマンド起動・停止モジュール**: `skills/setup-unity/accelerator/cli.mjs` は常駐サービスにせず使う時だけ起動するための `acquire` / `release` / `start` / `stop` / `leases list` / `cache status|clean`（アトミックな複数セッションリース管理・PID 生存/TTL による陳腐化リース自動回収・稼働中 `Unity.exe` ガード）を備えている。配備先の CLAUDE.md は Editor を起こすたびにラッパー経由で `acquire` / `release` を呼ぶ（呼び口がある PC だけ）
+- **固定パスのラッパー**: プラグインのキャッシュはバージョン別ディレクトリで更新のたびに場所が変わるため、ラッパーはキャッシュを指さず、`config set` が `<home>/app/` へ複製した CLI を相対で呼ぶ。複製の鮮度は診断（`wrapper`）が見る
+- **閉じ忘れ保険（アイドル自動停止）**: `acquire` / `start` で管理下の Accelerator を起こすと、ウォッチドッグ（`cli.mjs _watchdog`）も切り離して起こす（1 ホーム 1 体）。陳腐化リースを回収しながら、有効リース 0 件かつ稼働中 `Unity.exe` 0 件が `idleTimeoutSec`（既定 900 秒。`config set --idle-timeout-sec` または `acquire` / `start` の同名オプションで変更、0 で無効）続いたら停止して自身も終わる。明示の `release` / `stop` で止まった場合も数秒以内に終わる。`--pid` を付けない `acquire` は PID を持たない TTL だけのリース（既定 15 分）になる。リースが守るのは Editor が立つまでで、立った後は `Unity.exe` ガードが守る。release を忘れても、TTL 切れからアイドル秒数（計 約 30 分）で止まる
+- **4 GB 超の単一アーティファクト（例: 4.17 GB FBX）の注意点**: 既定の退避ヘッドルーム 10 GiB（上限 50 GiB / 退避目標 40 GiB）を保ち、バッチ取り込み時は `-cacheServerWaitForConnection 10000` / `-cacheServerWaitForUploadCompletion` / `-cacheServerEnableImportResultCaching` の併用（配る CLAUDE.md と同じ。Unity 6000.6 は EditorSettings の `m_CacheServerImportResultCachingEnabled: 0` だと取り込み結果を Accelerator へ載せず、テクスチャとシェーダのキャッシュだけになる。ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1`（`editor-prefs apply` が入れる）がリポジトリを変えずに GUI 起動を含めて上書きする。最後の引数は、環境変数が届いていない起動済みシェルからのバッチ起動にも効かせるための重ね掛け）、および巨大アセット取り込み時の十分な空き RAM 確保を推奨する
+
 ### Step 3: 結果報告
 
 apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝える。Step 2.5 で統合したファイルが
@@ -226,6 +273,11 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
 - **テストはローカルで回す。** 回す順序は
   `CLAUDE.md`（レビューの指摘を反映した後）。到達できる Editor があればそれに走らせ、
   無ければ `unity test` が自分で Editor を起こす
+- **PC ローカル Unity Accelerator（Step 2.8）の結果**を伝える:
+  - `configured` → 導入・設定済み（`127.0.0.1:10080`・非サービス・上限 50 GiB）でスキップした旨を 1 行で報告
+  - `external-conflict` → 検出した既存環境（共有サーバ IP や別運用の Windows サービス）を添えて上書きせずスキップした旨と、変更したい場合は `--force` が必要な旨を報告
+  - `partial` / `not-installed` → 適用した項目（または未実施の管理者手順）と、Accelerator 停止中も通常通りローカル取り込みへフォールバックする旨を報告。`editor-prefs apply` が環境変数を新たに入れた回（出力の `importResultCaching.changed`）は、起動済みの Unity Hub・ターミナルを再起動するまで、そこから起こす Editor では取り込み結果が共有されない旨も伝える
+  - `not-installed` で導入を見送った → 見送った旨と、後から入れるなら `/setup-unity` を再実行すればこの確認がもう一度出る旨を報告
 - coding-standards / architecture / class-catalog の先頭にある `<!-- agents-md: include -->` は、
   setup-github（--pr-copilot）の AGENTS.md 自動生成が「Copilot code review に教える規約」として
   取り込むための目印。setup-github 未導入なら不活性なだけで無害（導入後の次のコミットで自動反映される）
