@@ -7,16 +7,16 @@ description: >
   asset-naming / coding-standards）、CLAUDE.md（Unity 操作の方針と、コンパイル確認 / テスト / lint を
   回すタイミング）、skills（lint-unity）、agents（unity-linter）を
   撒き、プロジェクト本体へ Roslyn analyzer と整合性検査の GitHub Actions を置く。
-  公式 unity プラグイン（unity-cli を含む skills / commands / agents）も上流から引いて
-  `.claude/` へ直接置く（プラグインとしては入れないので個人マシンのキャッシュに実体が残らず、
-  配る sha は marketplace の pin に従う）。
+  公式 unity プラグイン（using-unity の索引 skill、または unity-cli を含む個別 skill 群と、
+  SessionStart の hook）も上流から引いて `.claude/` へ直接置き、hook は settings.json へ登録する
+  （プラグインとしては入れないので個人マシンのキャッシュに実体が残らず、配る sha は marketplace の pin に従う）。
   Unity 操作は Unity CLI に固定。CLI 本体と com.unity.pipeline が未導入なら入れる。
   加えて、リポジトリ無変更のまま全 Unity 案件横断に効く PC 側ローカル Unity Accelerator
   （`127.0.0.1:10080`・非サービス・上限 50 GiB）と Unity グローバル Cache Server 設定を
   既存環境を保護しつつ冪等に診断・セットアップする。アプリ本体の置き場（既定 `Assets/App/`）、
   レイヤードアーキテクチャ規約（architecture / class-catalog）の導入有無、レビュー対象を
   そこへ絞るかを実行時に AskUserQuestion で確認する。
-version: 3.23.0
+version: 3.24.0
 argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
 ---
 
@@ -25,12 +25,13 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
 このコマンドは、対象 Unity プロジェクトに次を**冪等に**インストールする（再実行安全）:
 
 1. **rules** — `folder-structure.md` / `hierarchy.md` / `asset-naming.md` / `coding-standards.md`（**規約の機械チェック**・命名・非同期・Reactive・DI・ドキュメントコメント・エラーハンドリング）
-2. **CLAUDE.md** — Unity 操作の方針（CLI 経由 / シリアライズファイルを手編集しない）、`.cs` 変更後のコンパイル確認と `UCS` の読み方、テスト・lint を PR 前に回すタイミング、Editor を起こす前後にローカル Unity Accelerator を借りて返す手順（呼び口がある PC だけ。Step 2.8）。**Unity CLI の rules は配らない**（使い方は下記 7 が配る `unity-cli` skill が持つ）
+2. **CLAUDE.md** — Unity 操作の方針（CLI 経由 / シリアライズファイルを手編集しない）、`.cs` 変更後のコンパイル確認と `UCS` の読み方、テスト・lint を PR 前に回すタイミング、Editor を起こす前後にローカル Unity Accelerator を借りて返す手順（呼び口がある PC だけ。Step 2.8）。**Unity CLI の rules は配らない**（使い方は下記 7 が配る公式 `unity-cli` が持つ。上流の構成により `using-unity` の reference か単独の skill）
 3. **lint-unity** — アセット・シーン・Prefab のルール準拠チェック（skill + `unity-linter` agent + チェックリスト）
 4. **Unity CLI 本体と `com.unity.pipeline`**（未導入のとき）— Unity 操作の前提。CLI は winget / brew、Pipeline は `unity pipeline install`
 5. **（architecture モード。質問で「入れる」を選んだ場合）** — レイヤードアーキテクチャ規約（`architecture.md` / `class-catalog.md`）+ レイヤー前提版の folder-structure / coding-standards への差し替え（lint チェックリストは base に統合済み。層依存チェック項目は「architecture 導入時のみ」として base 側に載る）
 6. **Roslyn analyzer** — `coding-standards.md` のうち**機械で判定できる規約**をコンパイル時に止める。`Assets/Analyzers/`（DLL + `.meta` + README）を**`.claude/` ではなく Unity プロジェクト本体へ**置く（判断が要る規約と、プロジェクト名を知らないと当てられない名前空間の規約は持たない）。**設定ファイル（`.ruleset` / `.globalconfig`）は配らない** — 全規則 Warning 固定（Error にすると Unity が Safe Mode へ落ちる）。**CI は診断を見ない**ので、違反は Editor のコンソールで読んで直す
 7. **公式 unity プラグイン** — Unity 公式プラグイン（[`Unity-Technologies/unity-agent-plugin`](https://github.com/Unity-Technologies/unity-agent-plugin)）を上流から引き、`skills/` `commands/` `agents/` を `{target}/.claude/` 配下へ**直接置く**（各エントリの `references/` `resources/` `scripts/` ごと）。**プラグインとしては入れない**
+   - **上流の構成は pin で決まり、どちらも同じ手順で配る。** 索引 skill `using-unity` 1 本（全 skill は `skills/using-unity/references/<name>/<name>.md`）の構成と、個別 skill を並べた構成がある。配る名前は上流から導出するので、構成が切り替わる回は旧 skill を消して新 skill を置き、`skillOverrides` も入れ替わる
    - **キャッシュを経由しない経路が他に無い。** `claude plugin install` は scope を問わず実体を `~/.claude/plugins/cache/` へコピーし、そこから読む。リポジトリ内に marketplace を置いて相対パスで入れても同じ。個人マシンへ実体を残さず、リポジトリの現物をそのまま読ませるには直置きしかない
    - **どの sha を配るかは、このマシンに登録済みの marketplace が unity に対して pin した値に従う**（`~/.claude/plugins/marketplaces/*/.claude-plugin/marketplace.json`）。pin が読めなければ上流 HEAD。**下記 8 の検知と同じ値を見る必要がある** — HEAD を配ると pin とズレている間ずっと drift 扱いになり、同期 PR が出続ける
    - **project-setup 側にコピーを持たない。** テンプレートへ写すと Unity 側の更新が手作業でしか届かなくなる。配った sha と各種名を `sync-setup-state.json` の `unityPlugin` に記録する
@@ -38,7 +39,10 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - **上流の更新はこの sha の食い違いで検知される**（ドリフト検知 hook が同じ値を読む）。marketplace を 1 つも登録していないマシンでは pin が読めず、配置は HEAD で動くが**更新の検知が働かない** — その旨を警告する
    - **上流から消えたものは配備先からも消す。** 対象は記録に載っているものだけ（`lint-unity` / `unity-linter` は別経路の配布物なので触らない）
    - **自前の配布物と同名なら上流を配らず報告する。** 黙って潰すと `unity-linter` などが別物へ差し替わる
-   - **直置きで再現できない構成要素（`hooks/` `.mcp.json`）と、扱いを決めていない要素は配らず警告する。** hook は `${CLAUDE_PLUGIN_ROOT}` の解決と settings.json への登録が要る。黙って無視すると、上流が構成要素を足した更新が「入ったつもりで入っていない」状態のまま誰にも気づかれない
+   - **上流の `hooks/hooks.json` は `{target}/.claude/settings.json` の `hooks` へ登録する**（下記 9）
+   - **直置きで再現できない構成要素（`.mcp.json`、`${CLAUDE_PLUGIN_ROOT}` を参照する hook）と、扱いを決めていない要素は配らず警告する。** 黙って無視すると、上流が構成要素を足した更新が「入ったつもりで入っていない」状態のまま誰にも気づかれない
+   - **何もしないもの**: manifest（`.claude-plugin/` `.codex-plugin/` `.antigravity-plugin/` `.agents/` `plugin.json`）、他クライアント向けの rules（`com.github.copilot/`）、上流の開発用ファイル（`scripts/` `.github/` `.gitignore` `assets/` `README.md`）
+   - **`rules/AGENTS.md` は配らない。** 中身は hook と同じ文面（`using-unity` を最初に読む誘導）で、hook を持たないクライアント向け。置くと Claude の文脈に同じ文が 2 回載る。代わりに写し（`upstream-reproduced/rules/`）と突き合わせ、上流が文面を変えたら警告する（hook と文面が分かれた合図）
    - **`unity-cli` も上流版をそのまま配る。** `unity skill install` で CLI 埋め込み版を入れる経路は**持たない** — 実測（CLI `1.0.0-beta.9`）で埋め込み版の CHANGELOG は `beta.8` 止まり、上流は `beta.9` まで載せていて references も 1 本多く、**上流の方が新しかった**。加えて CLI 経由だと「同期を回した人のマシンの CLI 版」が配布物になり、中身がマシンごとに揺れる
    - **再配布なので `LICENSE.md` も置く**（`.claude/skills/UNITY-AGENT-PLUGIN-LICENSE.md`）。Unity Companion License（Unity 依存プロジェクトでの利用が条件）
 8. **プラグインとして入っている同名 skill を伏せる** — `{target}/.claude/settings.json` の `skillOverrides` へ `"unity:<name>": "off"` を入れる（上記 7 で配った skill ぶん）
@@ -46,6 +50,9 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - 伏せる名前は**配った skill から導出する**ので、上流の増減に自動で追随する。上流から消えたものの `off` は取り下げる（値が `"off"` のものだけ）
    - **配備先の settings.json に置く**ので、効くのは Unity 案件だけ
    - **既に値があるなら上書きしない。** `"on"` を明示した配備先は重複を承知の意思表示とみなす
+9. **公式 unity プラグインの hook を登録する** — 上流 `hooks/hooks.json` の各 handler を `{target}/.claude/settings.json` の `hooks` へそのまま足す（現行の上流は SessionStart で「Unity の作業ではまず `using-unity` を読む」を差し込む `echo` だけ）
+   - 入れた handler は `sync-setup-state.json` の `unityPlugin.hooks` に記録し、次回はそれと一致するものだけを外して入れ直す。上流から消えた hook は登録も消える。他の hook（setup-github の hook・配備先の独自 hook）には触れない
+   - `${CLAUDE_PLUGIN_ROOT}` を参照する hook はプラグイン外で解決できないので登録せず警告する
 10. **プロジェクト整合性の GitHub Actions** — `.github/workflows/unity-ci.yml`、`.github/actions/setup-unity-cli/`、`.github/scripts/unity-verify.mjs`。`unity projects verify --strict` だけをラッパー経由で走らせる（Editor もライセンスも secret も要らず 10 秒で返る。ラッパーを噛ませる理由は下記「CI について」）。**テストとコンパイル確認は CI でやらない** — Editor を起こすジョブは 1 回 10 分以上かかり PR ゲートに使えないため、ローカルへ移した。CI に残す理由は git の checkout 側にあり、追跡外の実体を持つ `.meta` のような「clone した人の手元で初めて壊れる」欠陥はここでしか出ない
 11. **PC ローカル Unity Accelerator の冪等セットアップ**（Step 2.8・マシンローカル／リポジトリ無変更）— 同一 PC の複数 worktree / 複数 Unity 案件でアセット取り込みキャッシュを共有するため、ローカル Unity Accelerator（`127.0.0.1:10080`・非サービス・上限 50 GiB / 退避目標 40 GiB）と Unity グローバル Cache Server 設定（Windows レジストリ `HKCU\Software\Unity Technologies\Unity Editor 5.x`）を既存環境を保護しながら冪等に整える。各リポジトリの `ProjectSettings/EditorSettings.asset` は初期値 `m_CacheServerMode: 0`（Use global settings）のまま触らない。Accelerator 停止中も Unity は通常のローカル取り込みへ自動フォールバックする
 
@@ -128,7 +135,8 @@ apply.mjs が次を行う:
 - `.github/workflows/unity-ci.yml` も**書かない**（初回配置と、内容が同じときを除く）。差分があれば現物を維持して「要マージ」として報告する。CI の走らせ方は配備先の事情（LFS を引くか・トリガー・runner）を抱えるため、黙って巻き戻さない。`.github/` の他の配布物（`scripts/unity-verify.mjs` / `actions/setup-unity-cli/action.yml`）と `Assets/Analyzers/**` は無条件に上書きする
 - 公式 unity プラグインを上流から clone（marketplace が pin した sha へ checkout）し、`skills/` `commands/` `agents/` の全件と `LICENSE.md` を `{target}/.claude/` 配下へ配置する（上記 7）
 - `{target}/.claude/settings.json` の `skillOverrides` へ、配った skill 名ぶんの `"unity:<name>": "off"` をマージする（他キーは温存。既に値があれば触らない。settings.json が不正な JSON なら見送って続行する）
-- `{target}/.claude/sync-setup-state.json`（テンプレート自動追随の状態ファイル）へ `setup-unity` キー（適用時の skill 版 = この SKILL.md の `version:`、有効フラグ = `--architecture`、`unityPlugin` = 配った sha と各種名）をマージ記録する（setup-github のキーは温存）。**settings.json へ書くのは `skillOverrides` だけで、hook は配らない**（上記 8）。ドリフト検知の hook（SessionStart の `sync-setup-check.mjs` と UserPromptSubmit の `sync-setup-prompt.mjs`）は setup-github が配り、この状態ファイルの全キーを見る。したがって Unity プロジェクトの auto-sync には setup-github の導入も必要
+- 上流に `hooks/hooks.json` があれば、その handler を `{target}/.claude/settings.json` の `hooks` へ足す（上記 9。前回入れた分だけを外して入れ直す）
+- `{target}/.claude/sync-setup-state.json`（テンプレート自動追随の状態ファイル）へ `setup-unity` キー（適用時の skill 版 = この SKILL.md の `version:`、有効フラグ = `--architecture`、`unityPlugin` = 配った sha と各種名と登録した hook）をマージ記録する（setup-github のキーは温存）。**settings.json へ書くのは `skillOverrides` と公式 unity プラグインの hook だけ**（上記 8・9）。ドリフト検知の hook（SessionStart の `sync-setup-check.mjs` と UserPromptSubmit の `sync-setup-prompt.mjs`）は setup-github が配り、この状態ファイルの全キーを見る。したがって Unity プロジェクトの auto-sync には setup-github の導入も必要
 
 ### Step 2.5: 要マージのファイルを統合する
 
@@ -234,10 +242,10 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
   - **CLI を入れられなかった** → 出力を添えて手順を案内する
   - **Pipeline を Step 2.7 で入れた** → **Editor 側の再コンパイルを待つ**よう伝える（待たずに `unity command` を叩いても繋がらない）
   - **Pipeline が入れられなかった** → 止まった理由（認証・CLI 未導入・6.0 未満・Safe Mode）と、解消後に `/setup-unity` を再実行すれば入る旨を伝える
-  - **Safe Mode** → 導入の問題ではない。コンパイルエラーを解消する（手順は `unity-cli` skill）
+  - **Safe Mode** → 導入の問題ではない。コンパイルエラーを解消する（手順は公式 `unity-cli`）
   - **Editor 版が 6.0 未満** → live Editor 操作は使えない。lint-unity は Editor 不要カテゴリのみの縮退動作になる
-- **公式 unity プラグインの状態**を伝える（出力の `公式 unity プラグイン:` 行と `プラグイン版の同名 skill（skillOverrides）:` 行）。見送られていたら理由（`git` が無い / clone 失敗）と、解消後の再実行で入る旨を添える
-- **警告行が出ていたら必ず伝える**（`直置きでは再現できない構成要素` / `扱いを決めていない要素` / `setup-unity 自前のものと同名`）。いずれも上流の構成が変わった合図で、setup-unity 側の対応が要る
+- **公式 unity プラグインの状態**を伝える（出力の `公式 unity プラグイン:` 行と `プラグイン版の同名 skill（skillOverrides）:` 行と `公式 unity プラグインの hook（settings.json）:` 行）。見送られていたら理由（`git` が無い / clone 失敗）と、解消後の再実行で入る旨を添える
+- **警告行が出ていたら必ず伝える**（`直置きでは再現できない構成要素` / `扱いを決めていない要素` / `再現元の写しから変わりました` / `setup-unity 自前のものと同名`）。いずれも上流の構成が変わった合図で、setup-unity 側の対応が要る
 - アーキテクチャ規約の後付けは、再実行してセットアップ質問で選び直せばよい
 - **analyzer について**は、次を伝える:
   - 反映には **Unity Editor 側の再コンパイル**が要る（Editor を開いているならフォーカスを戻す）
@@ -290,8 +298,8 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
 - 不明な `--` オプションはエラー終了する（typo で意図しないモードのまま成功しない）。例外は廃止フラグ（`--mcp <値>` / `--analyzer` / `--analyzer-severity=...`。注意を出して無視。上記）
 - **Unity 操作のコマンド表を持たない。** Editor が公開するコマンドは Editor 側（`com.unity.pipeline` と
   プロジェクトの `[CliCommand]`）が定義するため、一覧を書くと必ず腐る。CLI 自身の詳細も持たない
-  （公式 `unity-cli` skill が正本で、上記 7 が上流版をそのまま配る）
-- このスキルは `.claude/settings.json` に触れない。テンプレート自動追随の状態ファイル `.claude/sync-setup-state.json` へは自分のキー（`setup-unity`）だけをマージ記録する（データファイルの更新であり hook 登録ではない）。同期チェック hook 本体（SessionStart / UserPromptSubmit）と settings.json 登録は setup-github が単独で担う（hook の二重管理を作らないため）
+  （公式 `unity-cli` が正本で、上記 7 が上流版をそのまま配る）
+- このスキルが `.claude/settings.json` へ書くのは `skillOverrides`（上記 8）と公式 unity プラグインの hook（上記 9）だけ。テンプレート自動追随の状態ファイル `.claude/sync-setup-state.json` へは自分のキー（`setup-unity`）だけをマージ記録する。同期チェック hook 本体（SessionStart / UserPromptSubmit）と settings.json 登録は setup-github が単独で担う（hook の二重管理を作らないため）
 - **`templates/project/` は `.claude/` の外へ出る配置物**（analyzer の DLL と整合性検査の workflow）。
   テンプレ同期の sparse-checkout が `Assets/Analyzers` と `.github` を展開している必要がある
   （`skills/sync-setup/sync-run.mjs`）。配置先を変えるならそちらも合わせる —

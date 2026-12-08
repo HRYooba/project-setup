@@ -1,5 +1,5 @@
 // 上流の Claude プラグイン（skills / commands / agents）を、プラグイン機構を通さず配備先の
-// `.claude/` へ直接置く。setup-unity（公式 unity プラグイン）と setup-touchdesigner（TDMCPSkills）が使う。
+// `.claude/` へ直接置く。setup-unity（公式 unity プラグイン）が使う。
 //
 // プラグインとして入れると、実体は宣言したプロジェクトではなく `~/.claude/plugins/cache/` へ
 // コピーされ、そこから読まれる。配備先のリポジトリに置いても同じで、キャッシュを経由しない
@@ -12,7 +12,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 /* global console */
 
 // 上流トップ階層の仕分け。プラグインローダーは**ディレクトリ名の規約**で構成要素を拾う
@@ -20,12 +20,17 @@ import { join } from "node:path";
 //   copyDirs    … 配るもの。`.claude/<kind>/` へ各エントリを丸ごと（references/ などごと）写す。
 //                 値は「これを持つディレクトリだけを配る」marker（null なら全エントリ）
 //   inert       … 配備先では何もしないもの（manifest・リポジトリの開発用ファイルなど）
-//   unsupported … 直置きでは**再現できない**構成要素（hook は `${CLAUDE_PLUGIN_ROOT}` と
-//                 settings.json 登録が要る。MCP も同様）。配らずに名指しで報告する
+//   hooks       … `hooks/hooks.json` を読んで返す（登録は registerPluginHooks）。プラグイン外では
+//                 `${CLAUDE_PLUGIN_ROOT}` が解決されないので、それを参照する hook は unsupported に回す
+//   unsupported … 直置きでは**再現できない**構成要素（MCP は .mcp.json の登録と実体の置き場が
+//                 プラグイン前提）。配らずに名指しで報告する
+//   reproduced  … 直置きでは配らないが、呼び手が別の手段（同じ文面を運ぶ hook など）で中身を
+//                 再現した構成要素。呼び手が再現の元にした内容の写し（snapshot）と一致する間だけ
+//                 黙る。上流が中身を変えたら、再現側が古くなっているので名指しで報告する
 // **どれにも無い名前が上流に現れたら unknown として報告する。** 黙って無視すると、上流が
 // 構成要素を足した更新が「入ったつもりで入っていない」状態のまま誰にも気づかれない。
 export const DEFAULT_COPY_DIRS = { skills: "SKILL.md", commands: null, agents: null };
-export const DEFAULT_UNSUPPORTED = ["hooks", ".mcp.json"];
+export const DEFAULT_UNSUPPORTED = [".mcp.json"];
 
 /**
  * @param {object} o
@@ -38,6 +43,8 @@ export const DEFAULT_UNSUPPORTED = ["hooks", ".mcp.json"];
  * @param {object} [o.recorded]     前回の記録（{ sha, placed }）
  * @param {(rel: string) => boolean} o.isOwn  自前の配布物か（相対パス `skills/x/SKILL.md` など）
  * @param {string[]} o.inert
+ * @param {string} [o.reproducedFrom] 再現済み構成要素の写しを置いたディレクトリ。直下の各エントリ名が
+ *                                  上流トップ階層の名前に対応する（無ければ再現済みのものは無い）
  * @param {string} o.licenseName    LICENSE.md を `.claude/skills/` に置くときの名前
  * @param {string} o.tmpPrefix
  */
@@ -51,6 +58,7 @@ export function vendorUpstreamPlugin({
   inert,
   copyDirs = DEFAULT_COPY_DIRS,
   unsupported: unsupportedNames = DEFAULT_UNSUPPORTED,
+  reproducedFrom,
   licenseName,
   tmpPrefix,
   requireRef = false,
@@ -62,7 +70,19 @@ export function vendorUpstreamPlugin({
   const isPlainName = (n) => n !== "" && n !== "." && n !== ".." && !/[\\/:]/.test(n);
   const prevOf = (kind) =>
     Array.isArray(prevPlaced[kind]) ? prevPlaced[kind].map(String).filter(isPlainName) : [];
-  const skip = (state) => ({ state, record: recorded, unsupported: [], unknown: [], collided: [] });
+  // hooks: undefined は「上流を読めていない」。null（上流に hook が無い）と区別し、登録を触らせない。
+  const skip = (state) => ({
+    state,
+    record: recorded,
+    hooks: undefined,
+    unsupported: [],
+    unknown: [],
+    collided: [],
+    reproduced: [],
+    outdated: [],
+  });
+  const reproducedNames = reproducedFrom && existsSync(reproducedFrom) ? readdirSync(reproducedFrom) : [];
+  const reproducedSet = new Set(reproducedNames);
   const inertSet = new Set(inert);
   const unsupportedSet = new Set(unsupportedNames);
 
@@ -103,8 +123,20 @@ export function vendorUpstreamPlugin({
     if (!sha) return skip("見送りました（sha を読めませんでした）");
 
     const top = readdirSync(tmp);
-    const unsupported = top.filter((n) => unsupportedSet.has(n)).sort();
-    const unknown = top.filter((n) => !inertSet.has(n) && !unsupportedSet.has(n) && !(n in copyDirs)).sort();
+    const reproduced = top.filter((n) => reproducedSet.has(n)).sort();
+    const outdated = reproduced
+      .map((n) => ({ name: n, diffs: diffTrees(join(reproducedFrom, n), join(tmp, n), n) }))
+      .filter((r) => r.diffs.length);
+    const pluginHooks = top.includes("hooks") && !reproducedSet.has("hooks") ? readPluginHooks(join(tmp, "hooks")) : null;
+    const hooks = pluginHooks?.config ?? null;
+    const unsupported = top.filter((n) => !reproducedSet.has(n) && unsupportedSet.has(n));
+    if (pluginHooks?.reason) unsupported.push(`hooks（${pluginHooks.reason}）`);
+    unsupported.sort();
+    const unknown = top
+      .filter(
+        (n) => n !== "hooks" && !reproducedSet.has(n) && !inertSet.has(n) && !unsupportedSet.has(n) && !(n in copyDirs)
+      )
+      .sort();
 
     // **自前の配布物と名前がぶつかったら上流を配らない。** 黙って潰すと別物へ差し替わる。
     // どちらを採るかは人の判断なので、触らずに名指しで報告する。
@@ -140,9 +172,12 @@ export function vendorUpstreamPlugin({
       return {
         state: `導入済み（${counts.join(" / ")} / ${sha.slice(0, 7)} と一致）${refNote}`,
         record: { sha, placed: wanted },
+        hooks,
         unsupported,
         unknown,
         collided,
+        reproduced,
+        outdated,
       };
     }
 
@@ -184,9 +219,12 @@ export function vendorUpstreamPlugin({
     return {
       state: `${prefix}: ${counts.join(" / ")}${suffix}${refNote}`,
       record: { sha, placed: wanted },
+      hooks,
       unsupported,
       unknown,
       collided,
+      reproduced,
+      outdated,
     };
   } finally {
     try {
@@ -195,6 +233,139 @@ export function vendorUpstreamPlugin({
       // 一時ディレクトリが残るだけなので握りつぶす
     }
   }
+}
+
+// 上流の hooks/ を読む。登録できるなら { config: { <event>: group[] } }、できなければ { reason }。
+// hooks.json 以外のファイル（hook が呼ぶスクリプト）は ${CLAUDE_PLUGIN_ROOT} 経由でしか参照できず、
+// 置き場の対応が取れないので、hooks.json がそれを参照していれば登録しない。
+function readPluginHooks(dir) {
+  const file = join(dir, "hooks.json");
+  if (!existsSync(file)) return { reason: "hooks.json がありません" };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    return { reason: "hooks.json を解析できません" };
+  }
+  const config = parsed?.hooks;
+  if (!config || typeof config !== "object" || Array.isArray(config)) return { reason: "hooks.json に hooks がありません" };
+  if (JSON.stringify(config).includes("CLAUDE_PLUGIN_ROOT")) {
+    return { reason: "${CLAUDE_PLUGIN_ROOT} を参照しています" };
+  }
+  for (const groups of Object.values(config)) {
+    if (!Array.isArray(groups) || !groups.every((g) => Array.isArray(g?.hooks))) {
+      return { reason: "hooks.json の形が想定と違います" };
+    }
+  }
+  return { config };
+}
+
+// 上流プラグインの hook を配備先の `.claude/settings.json` へ登録する。
+//
+// 自分が入れた handler は `registered`（{ event, matcher, handler } の配列）として呼び手が記録し、
+// 次回はそれと一致するものだけを外してから入れ直す。他人の hook（setup-github の hook や配備先の
+// 独自 hook）には触れない。上流から消えた hook は記録から外れて登録も消える。
+//
+// @param {object|null|undefined} config  readPluginHooks の config。undefined なら上流を読めていないので触らない
+// @param {unknown} prevRegistered       前回の記録
+// @returns {{ state: string, registered: object[] }}
+export function registerPluginHooks(claudeDir, config, prevRegistered) {
+  const prev = Array.isArray(prevRegistered)
+    ? prevRegistered.filter((r) => typeof r?.event === "string" && r.handler && typeof r.handler === "object")
+    : [];
+  if (config === undefined) return { state: "見送りました（上流を読めていません）", registered: prev };
+  const wanted = [];
+  for (const [event, groups] of Object.entries(config ?? {})) {
+    for (const g of groups) {
+      for (const handler of g.hooks) wanted.push({ event, ...(g.matcher !== undefined && { matcher: g.matcher }), handler });
+    }
+  }
+  if (wanted.length === 0 && prev.length === 0) return { state: "対象なし", registered: [] };
+
+  const p = join(claudeDir, "settings.json");
+  let obj = {};
+  if (existsSync(p)) {
+    try {
+      obj = JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
+    } catch {
+      return { state: "見送りました（settings.json が不正な JSON です）", registered: prev };
+    }
+    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
+      return { state: "見送りました（settings.json のトップレベルがオブジェクトではありません）", registered: prev };
+    }
+  }
+  if (obj.hooks !== undefined && (typeof obj.hooks !== "object" || obj.hooks === null || Array.isArray(obj.hooks))) {
+    return { state: "見送りました（settings.json の hooks がオブジェクトではありません）", registered: prev };
+  }
+  const before = JSON.stringify(obj.hooks ?? {});
+  const hooks = JSON.parse(before);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  // 前回入れた handler を外す（matcher も一致するグループからだけ）。空になったグループと event は畳む。
+  for (const r of prev) {
+    const groups = hooks[r.event];
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) {
+      if (!Array.isArray(g?.hooks) || g.matcher !== r.matcher) continue;
+      g.hooks = g.hooks.filter((h) => !same(h, r.handler));
+    }
+    hooks[r.event] = groups.filter((g) => !Array.isArray(g?.hooks) || g.hooks.length > 0);
+    if (hooks[r.event].length === 0) delete hooks[r.event];
+  }
+  // 上流のグループ単位で入れ直す（同じ matcher の handler は 1 グループにまとめる）。
+  for (const [event, groups] of Object.entries(config ?? {})) {
+    for (const g of groups) {
+      hooks[event] ??= [];
+      hooks[event].push({ ...(g.matcher !== undefined && { matcher: g.matcher }), hooks: g.hooks });
+    }
+  }
+
+  const after = JSON.stringify(hooks);
+  if (after !== before) {
+    if (Object.keys(hooks).length) obj.hooks = hooks;
+    else delete obj.hooks;
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(p, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  }
+  const events = [...new Set(wanted.map((w) => w.event))].join(" ");
+  const state =
+    after === before
+      ? `登録済み（${wanted.length} 件: ${events}）`
+      : wanted.length
+        ? `登録しました（${wanted.length} 件: ${events}）`
+        : `上流から消えた ${prev.length} 件を外しました`;
+  return { state, registered: wanted };
+}
+
+// 写し（expected）と上流（actual）の木を比べ、食い違うファイルを `<rel>（変更|追加|削除）` で返す。
+// 改行コードの差は無視する（写しは配布リポジトリ側の .gitattributes で LF に揃う）。
+function diffTrees(expected, actual, label) {
+  const want = readTree(expected, label);
+  const got = readTree(actual, label);
+  const diffs = [];
+  for (const [rel, body] of got) {
+    if (!want.has(rel)) diffs.push(`${rel}（追加）`);
+    else if (want.get(rel) !== body) diffs.push(`${rel}（変更）`);
+  }
+  for (const rel of want.keys()) if (!got.has(rel)) diffs.push(`${rel}（削除）`);
+  return diffs.sort();
+}
+
+// `root` 配下（ファイル単体も可）を `<label>/<相対パス>` → 改行を LF に揃えた中身 の Map にする。
+function readTree(root, label) {
+  const out = new Map();
+  if (!existsSync(root)) return out;
+  const read = (p) => readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+  if (!statSync(root).isDirectory()) return out.set(label, read(root));
+  const walk = (dir) => {
+    for (const n of readdirSync(dir)) {
+      const p = join(dir, n);
+      if (statSync(p).isDirectory()) walk(p);
+      else out.set([label, ...relative(root, p).split(sep)].join("/"), read(p));
+    }
+  };
+  walk(root);
+  return out;
 }
 
 // プラグインとして入っている同名 skill を伏せる。
@@ -267,6 +438,11 @@ export function printUpstreamWarnings(result, owner) {
       "  hook は ${CLAUDE_PLUGIN_ROOT} の解決と settings.json への登録が要り、MCP も同様です。" +
         `プラグインとして入れるか、${owner} 側で明示的に対応するか決めてください。`
     );
+  }
+  if (result.outdated?.length) {
+    const list = result.outdated.map((r) => r.diffs.join(" ")).join(" ");
+    console.log(`警告: 上流の構成要素が ${owner} の再現元の写しから変わりました（再現側が古い可能性があります）: ${list}`);
+    console.log(`  上流の新しい中身を読み、${owner} 側の再現と写しを更新してください。`);
   }
   if (result.unknown?.length) {
     console.log(`警告: 上流に扱いを決めていない要素があります（配っていません）: ${result.unknown.join(" ")}`);
