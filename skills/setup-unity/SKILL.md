@@ -215,7 +215,7 @@ flowchart TD
 4. **`not-installed`（未導入）** — 無条件には入れない。先に AskUserQuestion で「worktree 運用・エージェント作業の高速化用にローカル Unity Accelerator を導入しますか？（導入済み PC では自動スキップ、最大 50 GiB 使用）」と確認する。「導入しない」なら何もせず Step 3 で見送りを報告する（配った CLAUDE.md の手順は呼び口が無い PC では何もしないので、見送っても Unity 作業は壊れない）。「導入する」なら以下の順に導入・設定する（管理者権限が必要なインストーラ実行・サービス無効化・ライブレジストリ変更の前はそれぞれ改めて確認を取る）:
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" install plan` で公式インストーラ（`--mode unattended --tls-config none --enable-cdp false --admin-username <名前> --admin-password <実行時にランダム生成>`。unattended ではダッシュボード管理者の資格情報が必須で、無いと exit 1。平文をログやリポジトリに残さない）＋直後の Windows サービス停止・無効化手順を確認して実行。インストーラは管理者権限必須（UAC）で、GUI 実行形式なので `Start-Process -Wait` で待つ
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" config set --max-gb 50 --evict-gb 40`（`127.0.0.1:10080` / HTTP `18080`・`unity-accelerator.cfg` を非破壊マージ生成。固定パスのラッパー `%LOCALAPPDATA%\project-setup\unity-accelerator\bin\unity-accel.cmd`（POSIX シェル用 `bin/unity-accel`）と、それが呼ぶ CLI の複製 `app/` も置く）
-   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"`、ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` を適用。環境変数は以後に起動したシェル・Editor から効く。`editor-prefs disable` は値が `1` のときだけ消す）
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"`、ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` を適用。環境変数は以後に起動したプロセスから効く。起動済みの Unity Hub・シェルは古い環境を引き継ぐので、Step 3 で再起動を案内する。`editor-prefs disable` は値が `1` のときだけ消す）
 
 - **この工程は `apply.mjs` に入れない。** テンプレ同期（`sync-setup`）は sparse worktree で `apply.mjs` を直接走らせるため、PC 側設定を混ぜると各案件の同期 PR と責務が混線する。PC ローカルの Accelerator ツール本体は `skills/setup-unity/accelerator/` に分離しており、対象リポジトリのファイル（`ProjectSettings/EditorSettings.asset` 含む）は一切変更しない
 - **オンデマンド起動・停止モジュール**: `skills/setup-unity/accelerator/cli.mjs` は常駐サービスにせず使う時だけ起動するための `acquire` / `release` / `start` / `stop` / `leases list` / `cache status|clean`（アトミックな複数セッションリース管理・PID 生存/TTL による陳腐化リース自動回収・稼働中 `Unity.exe` ガード）を備えている。配備先の CLAUDE.md は Editor を起こすたびにラッパー経由で `acquire` / `release` を呼ぶ（呼び口がある PC だけ）
@@ -276,7 +276,7 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
 - **PC ローカル Unity Accelerator（Step 2.8）の結果**を伝える:
   - `configured` → 導入・設定済み（`127.0.0.1:10080`・非サービス・上限 50 GiB）でスキップした旨を 1 行で報告
   - `external-conflict` → 検出した既存環境（共有サーバ IP や別運用の Windows サービス）を添えて上書きせずスキップした旨と、変更したい場合は `--force` が必要な旨を報告
-  - `partial` / `not-installed` → 適用した項目（または未実施の管理者手順）と、Accelerator 停止中も通常通りローカル取り込みへフォールバックする旨を報告
+  - `partial` / `not-installed` → 適用した項目（または未実施の管理者手順）と、Accelerator 停止中も通常通りローカル取り込みへフォールバックする旨を報告。`editor-prefs apply` が環境変数を新たに入れた回（出力の `importResultCaching.changed`）は、起動済みの Unity Hub・ターミナルを再起動するまで、そこから起こす Editor では取り込み結果が共有されない旨も伝える
   - `not-installed` で導入を見送った → 見送った旨と、後から入れるなら `/setup-unity` を再実行すればこの確認がもう一度出る旨を報告
 - coding-standards / architecture / class-catalog の先頭にある `<!-- agents-md: include -->` は、
   setup-github（--pr-copilot）の AGENTS.md 自動生成が「Copilot code review に教える規約」として

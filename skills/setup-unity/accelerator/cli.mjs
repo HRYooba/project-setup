@@ -493,7 +493,7 @@ export async function runCli(argv = process.argv.slice(2)) {
             : env.dryRun
               ? `[dry-run] ユーザー環境変数 ${env.after.name}=1 は書き込んでいません。`
               : env.changed
-                ? `ユーザー環境変数 ${env.after.name}=1 を設定しました（以後に起動するシェル・Editor から有効）。`
+                ? `ユーザー環境変数 ${env.after.name}=1 を設定しました（以後に起動するプロセスから有効。起動済みの Unity Hub・シェルは再起動が要る）。`
                 : `ユーザー環境変数 ${env.after.name}=1: 変更なし（設定済み）。`,
         ].join("\n");
       });

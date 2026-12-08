@@ -6,7 +6,8 @@
 // リポジトリを変えずに GUI 起動（unity open）を含む全 Editor へ効かせられる。
 //
 // 書き込みはユーザースコープ（HKCU\Environment）だけ。[Environment]::SetEnvironmentVariable(..., 'User') は
-// WM_SETTINGCHANGE を送るので、以後に起動したシェル・Unity Hub から起きる Editor へ届く（起動済みのシェルには届かない）。
+// WM_SETTINGCHANGE を送るので、以後に Explorer から起動したプロセスへ届く。起動済みのシェル・Unity Hub・エージェントは
+// 古い環境を子へ引き継ぐため、それらから起こす Editor へは再起動するまで届かない。
 // テストやドライランではバックエンドを差し替え、ライブのホスト環境へ触れない。
 // 依存なし（Node 標準のみ）。
 
