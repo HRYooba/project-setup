@@ -26,9 +26,10 @@ export const LARGE_ARTIFACT_REFERENCE_BYTES = Math.round(4.17 * GIB);
 // リース・ロック制御の既定値。
 export const DEFAULT_LEASE_TTL_MS = 6 * 60 * 60 * 1000; // 6 時間（PID 再利用対策の安全弁）
 // PID を持たないリース（ラッパー経由の acquire は呼び出し元プロセスがすぐ終わるため PID で生死を測れない）
-// は TTL だけが回収条件になる。release 忘れの影響をウォッチドッグのアイドル監視と同じ桁へ収めるため短くする。
-// Editor の稼働中は Unity.exe ガードが停止を止めるので、TTL が Editor の作業時間を覆う必要はない。
-export const DEFAULT_PIDLESS_LEASE_TTL_MS = 2 * 60 * 60 * 1000; // 2 時間
+// は TTL だけが回収条件になる。リースが守るのは acquire から Editor が立つまでで、立った後は
+// Unity.exe ガードが停止を止めるため、TTL は Editor の作業時間を覆わなくてよい。
+// release 忘れで常駐が延びる上限は「この TTL + アイドル秒数」になるので短く保つ。
+export const DEFAULT_PIDLESS_LEASE_TTL_MS = 15 * 60 * 1000; // 15 分
 export const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 export const DEFAULT_LOCK_STALE_MS = 30_000;
 export const DEFAULT_READY_TIMEOUT_MS = 15_000;

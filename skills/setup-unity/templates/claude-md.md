@@ -8,7 +8,7 @@
   - 聞くもの: `--accept-upgrades`（プロジェクトのファイルを書き換える）と `unity bug`（ログを外部へ送る）だけ
 - **ローカル Unity Accelerator**: 呼び口 `$LOCALAPPDATA/project-setup/unity-accelerator/bin/unity-accel`（PowerShell からは `$env:LOCALAPPDATA\project-setup\unity-accelerator\bin\unity-accel.cmd`）が**ある PC でだけ**行う。無い PC と CI では何もせず、無いことをエラーにしない
   - Editor を起こす前（`unity open` / `unity run` / Editor を自分で起こす `unity test`）に `unity-accel acquire --id <作業ID>`、その Editor が終わった後に `unity-accel release --id <作業ID>` を呼ぶ。作業 ID は 1 つの作業の間は同じ値を使い、英数字と `._-` だけで 80 文字以内にする（ブランチ名の `/` は `-` へ置き換える）
-  - 止めるかどうかは CLI が決める。他の作業のリースか稼働中の `Unity.exe` が残っていれば止めず、release を忘れても無人が 15 分続けば止まる。自分で `stop` しない
+  - 止めるかどうかは CLI が決める。他の作業のリースか稼働中の `Unity.exe` が残っていれば止めず、release を忘れてもリース期限（15 分）が切れて `Unity.exe` の無い状態が 15 分続けば止まる。自分で `stop` しない
   - acquire / release が失敗しても Unity の作業は続ける（Accelerator が居なければ Unity はローカル取り込みへ戻るだけ）
   - バッチ起動（`unity run <project> -- ...`）では `--` の後へ `-cacheServerWaitForConnection 10000 -cacheServerWaitForUploadCompletion` を足す。大きいアセットのアップロードが終わる前に Editor が終わるとキャッシュに載らない。`--command` 付きの `unity run` は `--` 以降が Unity へ届かないので足さない
 - **コンパイル確認**: `.cs` を変更したら `unity command recompile --timeout 120` → `unity command recompile_status` で結果を待ち、`failed` と `errors` を読んで直す。`recompile_status` の待ちは run_in_background で投げるか、スクリプトファイルへ書き出した中で行い、前景のコマンドにループや sleep を置かない。Editor がフォーカスされていなくても通り、`AssetDatabase.Refresh()` も要らない（未 import のファイルも recompile が拾う）。`status` の終了値は `completed` と `up_to_date` の 2 つ（変更が無ければ後者）で、片方だけを待つと戻らない

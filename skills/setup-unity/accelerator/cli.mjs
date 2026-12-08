@@ -10,7 +10,7 @@
 //                           （設定と併せて固定パスのラッパー <home>/bin/unity-accel(.cmd) と CLI の複製 <home>/app/ を配置する）
 //   node cli.mjs acquire --id <leaseId> [--pid <n>] [--owner <name>] [--project <path>]
 //                        [--ttl-min <n>] [--idle-timeout-sec <n>] [--no-start] [--home <dir>] [--json]
-//                        （--pid 省略時は PID を持たない TTL だけのリース。既定 TTL は 2 時間）
+//                        （--pid 省略時は PID を持たない TTL だけのリース。既定 TTL は 15 分）
 //   node cli.mjs release --id <leaseId> [--ignore-unity] [--no-stop] [--force] [--home <dir>] [--json]
 //   node cli.mjs start [--idle-timeout-sec <n>] [--home <dir>] [--json]
 //   node cli.mjs stop [--ignore-unity] [--force] [--home <dir>] [--json]

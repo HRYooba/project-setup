@@ -58,12 +58,19 @@ export function wrapperPaths(paths) {
 }
 
 // node は PATH から引く（絶対パスを埋めると Node の更新で壊れる）。
+// --home には自分の置かれたホームを渡す。渡さないと既定ホームを解決し、一時ホームに置いたラッパーが
+// 実ホームを書き換える。利用者の引数より前に置くので、利用者が --home を渡せばそちらが勝つ。
 export function buildCmdWrapper() {
-  return ["@echo off", `node "%~dp0..\\app\\cli.mjs" %*`, "exit /b %ERRORLEVEL%", ""].join("\r\n");
+  return ["@echo off", `node "%~dp0..\\app\\cli.mjs" --home "%~dp0.." %*`, "exit /b %ERRORLEVEL%", ""].join("\r\n");
 }
 
 export function buildShWrapper() {
-  return ["#!/bin/sh", `exec node "$(dirname "$0")/../app/cli.mjs" "$@"`, ""].join("\n");
+  return [
+    "#!/bin/sh",
+    'here="$(dirname "$0")"',
+    `exec node "$here/../app/cli.mjs" --home "$here/.." "$@"`,
+    "",
+  ].join("\n");
 }
 
 /** ラッパーと複製済み CLI の有無・鮮度を調べる（読み取りのみ）。 */

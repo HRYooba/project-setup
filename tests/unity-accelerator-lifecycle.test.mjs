@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -443,25 +443,28 @@ function killLeftovers(home, pids = []) {
   }
 }
 
-test("config set は固定パスのラッパーと CLI の複製を置く（--dry-run は書かない・冪等・旧版は診断で検知）", () => {
+test("config set は固定パスのラッパーと CLI の複製を置く（--dry-run は書かない・冪等・自ホームで動く・旧版は診断で検知）", () => {
   const home = tempDir("ua-wrapper-");
+  // 既定ホームの囮。ラッパーが自分の置かれたホームを渡し損ねると、ここ（実運用なら %LOCALAPPDATA%）へ書く。
+  const decoy = tempDir("ua-wrapper-decoy-");
   const env = {
-    UNITY_ACCELERATOR_HOME: home,
+    UNITY_ACCELERATOR_HOME: decoy,
     UNITY_ACCELERATOR_MOCK_REGISTRY: join(home, "mock-registry.json"),
     UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none",
     UNITY_ACCELERATOR_MOCK_SERVICE: "none",
     UNITY_ACCELERATOR_MOCK_BINARY: "missing",
   };
+  const h = ["--home", home];
   const cmdPath = join(home, "bin", "unity-accel.cmd");
   const shPath = join(home, "bin", "unity-accel");
 
-  const dry = JSON.parse(runCli(["config", "set", "--dry-run", "--json"], env));
+  const dry = JSON.parse(runCli(["config", "set", ...h, "--dry-run", "--json"], env));
   assert.equal(dry.wrapper.action, "created");
   assert.equal(dry.wrapper.dryRun, true);
   assert.equal(existsSync(cmdPath), false, "--dry-run でラッパーを書いた");
   assert.equal(existsSync(join(home, "app")), false, "--dry-run で CLI を複製した");
 
-  const created = JSON.parse(runCli(["config", "set", "--json"], env));
+  const created = JSON.parse(runCli(["config", "set", ...h, "--json"], env));
   assert.equal(created.wrapper.action, "created");
   assert.equal(created.wrapper.current, true);
   assert.equal(created.wrapper.cmdPath, cmdPath);
@@ -469,60 +472,69 @@ test("config set は固定パスのラッパーと CLI の複製を置く（--dr
   assert.ok(existsSync(join(home, "app", "cli.mjs")));
   assert.ok(existsSync(join(home, "app", "lib", "watchdog.mjs")));
   // プラグインのキャッシュはバージョン別で動くので、ラッパーは絶対パスを埋めず app を相対で指す
-  assert.match(readFileSync(cmdPath, "utf8"), /%~dp0\.\.\\app\\cli\.mjs/);
-  assert.match(readFileSync(shPath, "utf8"), /\$\(dirname "\$0"\)\/\.\.\/app\/cli\.mjs/);
+  assert.match(readFileSync(cmdPath, "utf8"), /%~dp0\.\.\\app\\cli\.mjs" --home "%~dp0\.\."/);
+  assert.match(readFileSync(shPath, "utf8"), /"\$here\/\.\.\/app\/cli\.mjs" --home "\$here\/\.\."/);
 
-  assert.equal(JSON.parse(runCli(["config", "set", "--json"], env)).wrapper.action, "unchanged");
+  assert.equal(JSON.parse(runCli(["config", "set", ...h, "--json"], env)).wrapper.action, "unchanged");
 
-  // 複製した CLI がラッパー経由で動く（既定ホームは UNITY_ACCELERATOR_HOME で隔離）
-  if (process.platform === "win32") {
-    const res = spawnSync("cmd.exe", ["/d", "/c", cmdPath, "leases", "list", "--json"], {
+  // ラッパー経由の CLI は自分の置かれたホームで動く（既定ホーム＝囮には何も書かない）
+  const viaWrapper = [];
+  if (process.platform === "win32") viaWrapper.push(["cmd.exe", ["/d", "/c", cmdPath]]);
+  if (spawnSync("sh", ["-c", "exit 0"]).status === 0) viaWrapper.push(["sh", [shPath]]);
+  assert.ok(viaWrapper.length > 0, "ラッパーを実行できるシェルが無い");
+  for (const [shell, prefix] of viaWrapper) {
+    const id = `via-${shell.replace(/\W/g, "")}`;
+    const res = spawnSync(shell, [...prefix, "acquire", "--id", id, "--no-start", "--json"], {
       encoding: "utf8",
       env: { ...process.env, ...env },
       timeout: 20_000,
     });
-    assert.equal(res.status, 0, res.stderr);
-    assert.deepEqual(JSON.parse(res.stdout).activeLeases, []);
-  } else {
-    const res = spawnSync("sh", [shPath, "leases", "list", "--json"], {
-      encoding: "utf8",
-      env: { ...process.env, ...env },
-      timeout: 20_000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    assert.deepEqual(JSON.parse(res.stdout).activeLeases, []);
+    assert.equal(res.status, 0, `${shell}: ${res.stderr}`);
+    assert.equal(JSON.parse(res.stdout).lease.lease.leaseId, id);
+    assert.ok(existsSync(join(home, "runtime", "leases", `${id}.json`)), `${shell}: 自ホームにリースが無い`);
   }
+  assert.deepEqual(readdirSync(decoy), [], "ラッパーが既定ホームへ書いた");
 
-  const fresh = JSON.parse(runCli(["status", "--json"], env));
+  const fresh = JSON.parse(runCli(["status", ...h, "--json"], env));
   assert.equal(fresh.diagnosis.checks.wrapperCurrent, true);
 
   // プラグイン更新で CLI が変わった状態（複製のハッシュがずれる）は partial の wrapper として挙がる
   writeFileSync(join(home, "app", "runtime.json"), JSON.stringify({ sourceHash: "old" }), "utf8");
-  const stale = JSON.parse(runCli(["status", "--json"], env));
+  const stale = JSON.parse(runCli(["status", ...h, "--json"], env));
   assert.equal(stale.wrapper.current, false);
   assert.ok(stale.diagnosis.missing.some((m) => m.code === "wrapper"));
-  assert.equal(JSON.parse(runCli(["config", "set", "--json"], env)).wrapper.action, "updated");
+  assert.equal(JSON.parse(runCli(["config", "set", ...h, "--json"], env)).wrapper.action, "updated");
 });
 
-test("--pid 無しの acquire は TTL だけのリースになり、CLI 終了後も有効で TTL 超過で回収される", async () => {
-  const home = tempDir("ua-pidless-");
-  const env = { UNITY_ACCELERATOR_HOME: home, UNITY_ACCELERATOR_MOCK_UNITY_PIDS: "none" };
+test("ウォッチドッグ: --pid 無しで acquire して release を忘れても、TTL 切れの後アイドル秒数で自動停止する", async () => {
+  // 配備先の CLAUDE.md が踏む経路（ラッパー経由の acquire は PID を持たない TTL だけのリース）。
+  const { home, env, protoPort } = await setupIsolatedHome("ua-wd-pidless-", { idleTimeoutSec: 1 });
+  const pids = [];
+  try {
+    const acq = JSON.parse(runCli(["acquire", "--id", "wt-a", "--ttl-min", "0.1", "--json"], env));
+    assert.equal(acq.lease.lease.pid, null);
+    assert.equal(acq.server.action, "started");
+    assert.equal(acq.watchdog.action, "spawned");
+    const watchdogPid = acq.watchdog.pid;
+    pids.push(acq.server.pid, watchdogPid);
 
-  const acq = JSON.parse(runCli(["acquire", "--id", "wt-a", "--no-start", "--ttl-min", "0.03", "--json"], env));
-  assert.equal(acq.lease.lease.pid, null);
-  assert.equal(acq.watchdog.action, "not-applicable");
+    // acquire した CLI はもう居ないが、リースは TTL の間は有効で、その間は止めない
+    const listed = JSON.parse(runCli(["leases", "list", "--json"], env));
+    assert.deepEqual(
+      listed.activeLeases.map((l) => l.leaseId),
+      ["wt-a"],
+      "acquire した CLI の終了でリースが回収された"
+    );
+    await sleep(2500);
+    assert.equal(await probePort(protoPort), true, "TTL 内なのに停止した");
 
-  const listed = JSON.parse(runCli(["leases", "list", "--json"], env));
-  assert.deepEqual(
-    listed.activeLeases.map((l) => l.leaseId),
-    ["wt-a"],
-    "acquire した CLI の終了でリースが回収された"
-  );
-
-  await sleep(2200);
-  const expired = JSON.parse(runCli(["leases", "list", "--json"], env));
-  assert.equal(expired.activeLeases.length, 0);
-  assert.ok(expired.reaped.some((r) => r.leaseId === "wt-a" && r.reason === "expired"));
+    // release を呼ばない → TTL（6 秒）切れで回収 → アイドル 1 秒で停止
+    assert.ok(await waitFor(async () => !(await probePort(protoPort)), { timeoutMs: 20_000 }), "自動停止しなかった");
+    assert.ok(await waitFor(() => !isAlive(watchdogPid)), "停止後にウォッチドッグが残った");
+    assert.equal(JSON.parse(runCli(["leases", "list", "--json"], env)).activeLeases.length, 0);
+  } finally {
+    killLeftovers(home, pids);
+  }
 });
 
 test("ウォッチドッグ: release を呼ばずに作業プロセスが落ちても、アイドル秒数経過で自動停止して自身も終了する", async () => {
