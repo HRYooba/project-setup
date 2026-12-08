@@ -14,7 +14,7 @@
 //
 // 依存なし（Node 標準のみ / Node 16.7+ の fs.cpSync を使用）。
 // 外部コマンドは 1 つ。失敗しても続行する（配置は決定的に完了させる）:
-//   git — 公式 unity プラグイン（skills / commands / agents）を上流から引いて配備先へ入れる
+//   git — 公式 unity プラグイン（skills / commands / agents / hooks）を上流から引いて配備先へ入れる
 
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -27,6 +27,7 @@ import {
   disablePluginSkills,
   printCollisionWarning,
   printUpstreamWarnings,
+  registerPluginHooks,
   vendorUpstreamPlugin,
 } from "../shared/upstream-plugin.mjs";
 /* global process, console */
@@ -306,8 +307,27 @@ const unityPlugin = vendorUpstreamPlugin({
   claudeDir,
   recorded: recorded.unityPlugin,
   isOwn: (rel) => copied.has(rel),
-  // manifest はプラグイン機構が読むもので、直置きでは読み手が居ない。
-  inert: [".git", ".github", ".claude-plugin", ".agents", ".codex-plugin", "assets", "README.md", "LICENSE.md"],
+  // manifest（plugin.json は agent-plugins.org 形式）はプラグイン機構が読むもので、直置きでは
+  // 読み手が居ない。com.github.copilot は Copilot 向けの rules。scripts / .gitignore は上流の開発用。
+  inert: [
+    ".git",
+    ".github",
+    ".gitignore",
+    ".claude-plugin",
+    ".agents",
+    ".antigravity-plugin",
+    ".codex-plugin",
+    "plugin.json",
+    "com.github.copilot",
+    "assets",
+    "scripts",
+    "README.md",
+    "LICENSE.md",
+  ],
+  // rules/AGENTS.md は hooks.json の SessionStart と同じ文面を、hook を持たないクライアントへ運ぶもの。
+  // Claude Code へは登録した hook が同じ文面を届けるので配らない（置くと文脈に 2 回載る）。
+  // 写しと食い違ったら、hook と文面が分かれた可能性があるので報告させる。
+  reproducedFrom: join(here, "upstream-reproduced"),
   licenseName: "UNITY-AGENT-PLUGIN-LICENSE.md",
   tmpPrefix: "unity-plugin-",
 });
@@ -319,6 +339,14 @@ const pluginOverridesState = disablePluginSkills(
   unityPlugin.record?.placed?.skills ?? [],
   Array.isArray(recorded.unityPlugin?.placed?.skills) ? recorded.unityPlugin.placed.skills.map(String) : []
 );
+
+// 上流の hook（SessionStart で using-unity を最初に読ませる誘導など）を settings.json へ登録する。
+// プラグインとしては入れないので、hook はプラグイン機構の代わりにこちらが登録する。
+const pluginHooks = registerPluginHooks(claudeDir, unityPlugin.hooks, recorded.unityPlugin?.hooks);
+const unityPluginRecord = unityPlugin.record && {
+  ...unityPlugin.record,
+  ...(pluginHooks.registered.length && { hooks: pluginHooks.registered }),
+};
 
 // ---- Unity プロジェクト本体へ配るもの（.claude/ の外）----
 // Roslyn analyzer は Assets 配下にあり RoslynAnalyzer ラベルの付いた DLL だけが csc へ渡るため、
@@ -442,7 +470,7 @@ if (skillVersion) {
   const recreated = writeSyncState(
     claudeDir,
     "setup-unity",
-    { skillVersion, flags: syncFlags, unityPlugin: unityPlugin.record },
+    { skillVersion, flags: syncFlags, unityPlugin: unityPluginRecord },
     { carryOver: ["unityPlugin"] }
   );
   if (recreated) {
@@ -462,9 +490,10 @@ if (architectureInherited) {
 }
 console.log(`アプリ本体の置き場（--app-root）: ${appRoot}${appRoot === DEFAULT_APP_ROOT ? "（既定）" : ""}`);
 console.log(`レビュー対象フォルダ（review-config.json の reviewTargets）: ${reviewTargetState}`);
-console.log("Unity 操作: Unity CLI（方針は CLAUDE.md、使い方は unity-cli skill）");
+console.log("Unity 操作: Unity CLI（方針は CLAUDE.md、使い方は公式 unity-cli）");
 console.log(`公式 unity プラグイン: ${unityPlugin.state}`);
 console.log(`プラグイン版の同名 skill（skillOverrides）: ${pluginOverridesState}`);
+console.log(`公式 unity プラグインの hook（settings.json）: ${pluginHooks.state}`);
 // 直置きでは再現できない／扱いを決めていない構成要素。**黙って落とさない** — 上流が構成要素を
 // 足した更新は、報告しない限り「入ったつもりで入っていない」状態のまま誰にも気づかれない。
 printUpstreamWarnings(unityPlugin, "setup-unity");

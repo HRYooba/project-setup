@@ -12,7 +12,7 @@ effort: medium
 チェック項目と severity は `.claude/skills/lint-unity/references/checklist.md` が正。
 
 - 出力・メッセージは日本語、思考・推論は英語
-- Unity 操作は Unity CLI（`unity ...`）経由。使い方は `unity-cli` skill が正
+- Unity 操作は Unity CLI（`unity ...`）経由。使い方は公式 `unity-cli` が正（`.claude/skills/using-unity/references/unity-cli/unity-cli.md`、`using-unity` が無い配備先では `.claude/skills/unity-cli/SKILL.md`）
 - **Editor が公開するコマンド名を推測しない。** `unity command --format json` でカタログを
   1 回引き、その名前とパラメータ schema のとおりに呼ぶ
 - **Editor に到達できなくても Editor 不要カテゴリだけで完走する。**「lint できません」で終わらせない

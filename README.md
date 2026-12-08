@@ -82,6 +82,7 @@ skills/
     ├─ accelerator/     … PC ローカル Unity Accelerator の診断・冪等セットアップ・オンデマンド管理 CLI（apply.mjs / sync-setup とは分離）
     │   ├─ cli.mjs      … status / config / acquire / release / start / stop / cache / editor-prefs / install
     │   └─ lib/         … 4分岐診断・設定・Unity グローバルレジストリ・アトミックリース・プロセス・キャッシュ・導入計画
+    ├─ upstream-reproduced/ … 公式 unity プラグインのうち配らずに hook で代替する要素の写し（上流と食い違えば警告）
     └─ templates/
         ├─ claude-md.md … CLAUDE.md へ配る節
         ├─ base/        … 常時導入分（rules / skills / agents）→ .claude/

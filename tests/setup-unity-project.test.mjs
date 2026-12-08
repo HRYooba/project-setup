@@ -16,7 +16,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { hashAnalyzerSources } from "../analyzers/source-hash.mjs";
-import { APPLY_UNITY, tempDir } from "./helpers.mjs";
+import {
+  APPLY_UNITY,
+  UNITY_HOOK_COMMAND,
+  commitTree,
+  gitRepo,
+  tempDir,
+  writeLegacyUnityUpstream,
+  writeUnityUpstream,
+} from "./helpers.mjs";
 import {
   bundleCandidates,
   insideBundleDir,
@@ -300,7 +308,7 @@ test("git が無くても導入は止まらない（見送りを報告して続�
   );
 });
 
-test("unity-cli skill は上流版をそのまま配る（CLI 埋め込み版で上書きしない）", () => {
+test("unity-cli は上流版をそのまま配る（CLI 埋め込み版で上書きしない）", () => {
   // CLI 埋め込み版（`unity skill install`）は上流より古いことが実測で分かっている
   // （CLI 1.0.0-beta.9 の埋め込み版は CHANGELOG が beta.8 止まりで references も 1 本少ない）。
   // 加えて CLI 経由だと「同期を回した人のマシンの CLI 版」が配布物になり、中身がマシンごとに揺れる。
@@ -308,8 +316,9 @@ test("unity-cli skill は上流版をそのまま配る（CLI 埋め込み版で
   runApply(target);
   const state = JSON.parse(readFileSync(join(target, ".claude", "sync-setup-state.json"), "utf8"));
 
+  assert.deepEqual(state["setup-unity"].unityPlugin?.placed.skills, ["using-unity"]);
   assert.ok(
-    state["setup-unity"].unityPlugin?.placed.skills.includes("unity-cli"),
+    existsSync(join(target, ".claude", "skills", "using-unity", "references", "unity-cli", "unity-cli.md")),
     "unity-cli を上流から配っていない"
   );
   assert.equal(
@@ -443,16 +452,7 @@ test("上流から消えた skill は配備先からも消え、伏せる設定�
 // 上流の構成ごとの挙動は、テストごとに偽の上流を立てて SETUP_UNITY_PLUGIN_REPO で差し替えて確かめる
 // （差し替えないテストが使う既定の偽上流は helpers.mjs）。
 function fakeUpstream(build) {
-  const repo = tempDir("unity-upstream-");
-  build(repo);
-  const run = (...a) => {
-    const r = spawnSync("git", ["-C", repo, ...a], { encoding: "utf8" });
-    assert.equal(r.status, 0, `git ${a[0]} 失敗: ${r.stderr}`);
-  };
-  run("init", "-q", ".");
-  run("add", "-A");
-  run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init");
-  return repo;
+  return gitRepo("unity-upstream-", build);
 }
 
 function writeFile(p, body) {
@@ -646,14 +646,14 @@ function walk(dir) {
   return out;
 }
 
-// 公式 unity プラグインも unity-cli skill を同梱する。プラグイン側は `unity:unity-cli` へ
-// 名前空間化されてローカル版と**並んで**提示されるため、伏せないと古い方を引く余地が残る。
-// skillOverrides はその 1 キーだけを名指しする（プラグイン全体は無効化しない）。
-test("同梱の unity:unity-cli を skillOverrides で伏せる", () => {
+// プラグインとして入っている側は `unity:using-unity` へ名前空間化されてローカル版と**並んで**
+// 提示されるため、伏せないとどちらを引くか決まらない。skillOverrides はその 1 キーだけを名指しする
+// （プラグイン全体は無効化しない）。
+test("プラグイン版の unity:using-unity を skillOverrides で伏せる", () => {
   const target = unityProject();
   runApply(target);
   const settings = JSON.parse(readFileSync(join(target, ".claude", "settings.json"), "utf8"));
-  assert.equal(settings.skillOverrides["unity:unity-cli"], "off");
+  assert.equal(settings.skillOverrides["unity:using-unity"], "off");
 });
 
 // settings.json は配備先が育てるファイル。こちらのキーだけ足して、他は触らない。
@@ -666,7 +666,7 @@ test("既存の settings.json の他キーを温存する", () => {
   const settings = JSON.parse(readFileSync(p, "utf8"));
   assert.equal(settings.env.FOO, "1");
   assert.equal(settings.skillOverrides["other:skill"], "off");
-  assert.equal(settings.skillOverrides["unity:unity-cli"], "off");
+  assert.equal(settings.skillOverrides["unity:using-unity"], "off");
 });
 
 // "on" を明示した配備先は、重複を承知で両方見たいという意思表示。黙って戻すと
@@ -675,9 +675,9 @@ test("既に値があれば上書きしない", () => {
   const target = unityProject();
   mkdirSync(join(target, ".claude"), { recursive: true });
   const p = join(target, ".claude", "settings.json");
-  writeFileSync(p, JSON.stringify({ skillOverrides: { "unity:unity-cli": "on" } }), "utf8");
+  writeFileSync(p, JSON.stringify({ skillOverrides: { "unity:using-unity": "on" } }), "utf8");
   const out = runApply(target);
-  assert.equal(JSON.parse(readFileSync(p, "utf8")).skillOverrides["unity:unity-cli"], "on");
+  assert.equal(JSON.parse(readFileSync(p, "utf8")).skillOverrides["unity:using-unity"], "on");
   assert.match(out, /触っていません/);
 });
 
@@ -770,4 +770,150 @@ test("CLAUDE.md のローカル Unity Accelerator 手順は呼び口がある PC
   assert.match(section, /release --id <作業ID>/);
   assert.match(section, /失敗しても Unity の作業は続ける/);
   assert.match(section, /-cacheServerWaitForConnection 10000 -cacheServerWaitForUploadCompletion -cacheServerEnableImportResultCaching/);
+});
+
+// ---- 上流の構成ごとの仕分けと、構成が切り替わるときの移行 ----
+
+function pinTo(sha) {
+  return { SETUP_UNITY_MARKETPLACES_DIR: fakeMarketplaces(sha) };
+}
+
+function readSettings(target) {
+  return JSON.parse(readFileSync(join(target, ".claude", "settings.json"), "utf8"));
+}
+
+function readUnityRecord(target) {
+  return JSON.parse(readFileSync(join(target, ".claude", "sync-setup-state.json"), "utf8"))["setup-unity"].unityPlugin;
+}
+
+const ourHook = (settings) =>
+  (settings.hooks?.SessionStart ?? []).filter((g) => g.hooks.some((h) => h.command === UNITY_HOOK_COMMAND));
+
+// 上流の全トップ階層に扱いが決まっていること。毎回出る警告は読まれなくなり、本物の構成変化を埋もれさせる。
+test("上流の現行構成（using-unity 1 本）では警告を 1 行も出さない", () => {
+  const out = runApply(unityProject());
+  assert.doesNotMatch(out, /警告: 上流/);
+});
+
+test("個別 skill を並べた構成でも警告を 1 行も出さない", () => {
+  const out = runApply(unityProject(), [], { SETUP_UNITY_PLUGIN_REPO: gitRepo("unity-legacy-", writeLegacyUnityUpstream) });
+  assert.doesNotMatch(out, /警告: 上流/);
+});
+
+// プラグインとして入れたときと同じく、SessionStart の hook が働く状態にする。
+test("上流の hook を settings.json へ登録し、再適用で重複させない", () => {
+  const target = unityProject();
+  runApply(target);
+  const groups = ourHook(readSettings(target));
+  assert.equal(groups.length, 1, "上流の hook を登録していない");
+  assert.equal(groups[0].matcher, "startup|clear|compact", "matcher を写していない");
+  assert.equal(readUnityRecord(target).hooks.length, 1, "登録した hook を記録していない");
+
+  assert.match(runApply(target), /hook（settings\.json）: 登録済み/);
+  assert.equal(ourHook(readSettings(target)).length, 1, "再適用で hook が重複した");
+});
+
+// settings.json の hooks は setup-github や配備先も書く。自分が入れたものだけを扱う。
+test("他の hook は温存する", () => {
+  const target = unityProject();
+  mkdirSync(join(target, ".claude"), { recursive: true });
+  const other = { hooks: [{ type: "command", command: "git config core.hooksPath .githooks" }] };
+  writeFileSync(
+    join(target, ".claude", "settings.json"),
+    JSON.stringify({ hooks: { SessionStart: [other] } }),
+    "utf8"
+  );
+  runApply(target);
+  runApply(target);
+  const sessionStart = readSettings(target).hooks.SessionStart;
+  assert.deepEqual(sessionStart[0], other, "他の hook が書き換わった");
+  assert.equal(ourHook(readSettings(target)).length, 1);
+});
+
+// setup-github も同じ SessionStart へ後から hook を足す。再適用のたびに並びが動くと同期 PR に
+// 意味の無い差分が出る。
+test("後から足された hook があっても、再適用で並びを動かさない", () => {
+  const target = unityProject();
+  runApply(target);
+  const p = join(target, ".claude", "settings.json");
+  const settings = readSettings(target);
+  settings.hooks.SessionStart.push({ hooks: [{ type: "command", command: "git config core.hooksPath .githooks" }] });
+  writeFileSync(p, JSON.stringify(settings, null, 2) + "\n", "utf8");
+  const before = readFileSync(p, "utf8");
+  runApply(target);
+  assert.equal(readFileSync(p, "utf8"), before, "再適用で settings.json が変わった");
+});
+
+// rules/AGENTS.md は hook と同じ文面を hook の無いクライアントへ運ぶもの。置くと文脈に 2 回載る。
+test("rules/AGENTS.md は配らない", () => {
+  const target = unityProject();
+  runApply(target);
+  assert.ok(!existsSync(join(target, ".claude", "rules", "AGENTS.md")), "上流の rules を配っている");
+});
+
+test("rules/AGENTS.md が写しから変わったら報告する", () => {
+  const repo = gitRepo("unity-rules-changed-", (root) => {
+    writeUnityUpstream(root);
+    writeFile(join(root, "rules", "AGENTS.md"), "Always load the new-index skill first.\n");
+  });
+  const out = runApply(unityProject(), [], { SETUP_UNITY_PLUGIN_REPO: repo });
+  assert.match(out, /警告: 上流の構成要素が setup-unity の再現元の写しから変わりました.*rules\/AGENTS\.md（変更）/);
+});
+
+// プラグイン外では ${CLAUDE_PLUGIN_ROOT} が解決されず、登録しても壊れた hook になる。
+test("${CLAUDE_PLUGIN_ROOT} を参照する hook は登録せず報告する", () => {
+  const repo = gitRepo("unity-hook-root-", (root) => {
+    writeUnityUpstream(root);
+    writeFile(
+      join(root, "hooks", "hooks.json"),
+      JSON.stringify({
+        hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node ${CLAUDE_PLUGIN_ROOT}/hooks/x.mjs" }] }] },
+      })
+    );
+  });
+  const target = unityProject();
+  const out = runApply(target, [], { SETUP_UNITY_PLUGIN_REPO: repo });
+  assert.match(out, /警告: 上流に直置きでは再現できない構成要素があります.*CLAUDE_PLUGIN_ROOT/);
+  assert.equal(readSettings(target).hooks, undefined, "解決できない hook を登録した");
+});
+
+// marketplace の pin が個別 skill の構成から using-unity の構成へ進む（あるいは戻る）とき、
+// 同じ配備先で前の構成の残骸が残らないこと。残ると常時コンテキストに同じ skill が二重に載る。
+test("pin が構成をまたいで動いても、前の構成の skill・off・hook が残らない", () => {
+  const repo = gitRepo("unity-migrate-", writeLegacyUnityUpstream);
+  const legacySha = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  const currentSha = commitTree(repo, writeUnityUpstream);
+  const target = unityProject();
+  const skillsDir = join(target, ".claude", "skills");
+  const env = (sha) => ({ SETUP_UNITY_PLUGIN_REPO: repo, ...pinTo(sha) });
+
+  runApply(target, [], env(legacySha));
+  assert.ok(existsSync(join(skillsDir, "unity-cli", "SKILL.md")));
+  assert.equal(readSettings(target).skillOverrides["unity:unity-cli"], "off");
+
+  runApply(target, [], env(currentSha));
+  assert.ok(!existsSync(join(skillsDir, "unity-cli")), "前の構成の skill が残った");
+  assert.ok(!existsSync(join(skillsDir, "ui")), "前の構成の skill が残った");
+  assert.ok(existsSync(join(skillsDir, "using-unity", "references", "unity-cli", "unity-cli.md")));
+  let settings = readSettings(target);
+  assert.deepEqual(Object.keys(settings.skillOverrides), ["unity:using-unity"], "前の構成の off が残った");
+  assert.equal(ourHook(settings).length, 1, "hook を登録していない");
+  assert.match(runApply(target, [], env(currentSha)), /公式 unity プラグイン: 導入済み/);
+
+  runApply(target, [], env(legacySha));
+  assert.ok(!existsSync(join(skillsDir, "using-unity")), "戻したのに using-unity が残った");
+  settings = readSettings(target);
+  assert.ok(!("unity:using-unity" in settings.skillOverrides), "戻したのに using-unity の off が残った");
+  assert.equal(settings.hooks, undefined, "上流から消えた hook が残った");
+  assert.equal(readUnityRecord(target).hooks, undefined, "上流から消えた hook を記録に残した");
+});
+
+// clone できない回は上流を読めていない。hook が消えたと読んで登録を外してはいけない。
+test("上流を読めない回は hook の登録と記録を触らない", () => {
+  const target = unityProject();
+  runApply(target);
+  const out = runApply(target, [], { SETUP_UNITY_PLUGIN_REPO: join(tempDir("no-repo-"), "missing") });
+  assert.match(out, /公式 unity プラグイン: 見送りました/);
+  assert.equal(ourHook(readSettings(target)).length, 1, "見送りの回に hook を外した");
+  assert.equal(readUnityRecord(target).hooks.length, 1, "見送りの回に hook の記録を落とした");
 });
