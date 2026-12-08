@@ -221,7 +221,7 @@ flowchart TD
 - **オンデマンド起動・停止モジュール**: `skills/setup-unity/accelerator/cli.mjs` は常駐サービスにせず使う時だけ起動するための `acquire` / `release` / `start` / `stop` / `leases list` / `cache status|clean`（アトミックな複数セッションリース管理・PID 生存/TTL による陳腐化リース自動回収・稼働中 `Unity.exe` ガード）を備えている。配備先の CLAUDE.md は Editor を起こすたびにラッパー経由で `acquire` / `release` を呼ぶ（呼び口がある PC だけ）
 - **固定パスのラッパー**: プラグインのキャッシュはバージョン別ディレクトリで更新のたびに場所が変わるため、ラッパーはキャッシュを指さず、`config set` が `<home>/app/` へ複製した CLI を相対で呼ぶ。複製の鮮度は診断（`wrapper`）が見る
 - **閉じ忘れ保険（アイドル自動停止）**: `acquire` / `start` で管理下の Accelerator を起こすと、ウォッチドッグ（`cli.mjs _watchdog`）も切り離して起こす（1 ホーム 1 体）。陳腐化リースを回収しながら、有効リース 0 件かつ稼働中 `Unity.exe` 0 件が `idleTimeoutSec`（既定 900 秒。`config set --idle-timeout-sec` または `acquire` / `start` の同名オプションで変更、0 で無効）続いたら停止して自身も終わる。明示の `release` / `stop` で止まった場合も数秒以内に終わる。`--pid` を付けない `acquire` は PID を持たない TTL だけのリース（既定 15 分）になる。リースが守るのは Editor が立つまでで、立った後は `Unity.exe` ガードが守る。release を忘れても、TTL 切れからアイドル秒数（計 約 30 分）で止まる
-- **4 GB 超の単一アーティファクト（例: 4.17 GB FBX）の注意点**: 既定の退避ヘッドルーム 10 GiB（上限 50 GiB / 退避目標 40 GiB）を保ち、バッチ取り込み時は `-cacheServerWaitForConnection 10000` と `-cacheServerWaitForUploadCompletion` の併用（配る CLAUDE.md と同じ値）、および巨大アセット取り込み時の十分な空き RAM 確保を推奨する
+- **4 GB 超の単一アーティファクト（例: 4.17 GB FBX）の注意点**: 既定の退避ヘッドルーム 10 GiB（上限 50 GiB / 退避目標 40 GiB）を保ち、バッチ取り込み時は `-cacheServerWaitForConnection 10000` / `-cacheServerWaitForUploadCompletion` / `-cacheServerEnableImportResultCaching` の併用（配る CLAUDE.md と同じ。Unity 6000.6 は EditorSettings の `m_CacheServerImportResultCachingEnabled: 0` だと取り込み結果を Accelerator へ載せず、テクスチャとシェーダのキャッシュだけになる。最後の引数（または環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED`）がリポジトリを変えずにそれを上書きする）、および巨大アセット取り込み時の十分な空き RAM 確保を推奨する
 
 ### Step 3: 結果報告
 

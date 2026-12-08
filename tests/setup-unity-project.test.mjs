@@ -775,5 +775,5 @@ test("CLAUDE.md のローカル Unity Accelerator 手順は呼び口がある PC
   assert.match(section, /acquire --id <作業ID>/);
   assert.match(section, /release --id <作業ID>/);
   assert.match(section, /失敗しても Unity の作業は続ける/);
-  assert.match(section, /-cacheServerWaitForConnection 10000 -cacheServerWaitForUploadCompletion/);
+  assert.match(section, /-cacheServerWaitForConnection 10000 -cacheServerWaitForUploadCompletion -cacheServerEnableImportResultCaching/);
 });
