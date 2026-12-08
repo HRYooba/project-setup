@@ -2,11 +2,12 @@
 //
 // 4 分岐の定義:
 //   1. configured        — 導入・設定済み（バイナリあり + サービス無効/未登録 + 設定一致 + Unity グローバル設定一致
-//                          + 固定パスのラッパーが現行の CLI を指している）→ スキップして 1 行報告
+//                          + 取り込み結果キャッシュ上書きの環境変数 + 固定パスのラッパーが現行の CLI を指している）
+//                          → スキップして 1 行報告
 //   2. external-conflict — 管理外の既存環境あり（別 IP の共有サーバが Enabled、または Windows サービスが稼働中/自動起動、
 //                          または管理外プロセスがポート占有）→ 上書きせず警告してスキップ（--force 時のみ上書き許可）
 //   3. partial           — 一部未設定（競合は無いが一部のみ導入/設定済み）→ 不足分だけを冪等に適用
-//                          （ラッパーの未配置・旧版は config set で補える）
+//                          （ラッパーの未配置・旧版は config set、環境変数の欠けは editor-prefs apply で補える）
 //   4. not-installed     — 未導入 → 公式インストーラ導入 + サービス停止/無効化 + 設定生成 + Unity グローバル設定適用
 //
 // 依存なし（Node 標準のみ）。
@@ -49,6 +50,7 @@ export function diagnoseSetupState({
   service = null,
   server = null,
   editorPrefs = null,
+  importResultCaching = null,
   wrapper = null,
 }) {
   const expectedEndpoint = `${config.host}:${config.port}`;
@@ -92,6 +94,7 @@ export function diagnoseSetupState({
   const editorPrefsApplied =
     !editorPrefs?.supported || (Boolean(editorPrefs.enabled) && editorPrefs.endpoint === expectedEndpoint);
 
+  const importResultCachingEnabled = !importResultCaching?.supported || Boolean(importResultCaching.enabled);
   const wrapperCurrent = Boolean(wrapper?.installed && wrapper.current);
 
   const checks = {
@@ -100,6 +103,7 @@ export function diagnoseSetupState({
     managerConfigured,
     acceleratorCfgSynced,
     editorPrefsApplied,
+    importResultCachingEnabled,
     wrapperCurrent,
   };
 
@@ -126,6 +130,15 @@ export function diagnoseSetupState({
     missing.push({
       code: "editor-prefs",
       detail: `Unity グローバル Cache Server 設定（${expectedEndpoint}）が未反映です`,
+    });
+  }
+
+  if (!importResultCachingEnabled) {
+    missing.push({
+      code: "import-result-caching",
+      detail:
+        `ユーザー環境変数 ${importResultCaching.name}=1 が未設定です（現在: ${importResultCaching.value ?? "(未設定)"}。` +
+        "FBX などの取り込み結果が共有されない。editor-prefs apply で設定）",
     });
   }
 

@@ -18,8 +18,9 @@
 //   node cli.mjs cache status [--home <dir>] [--json]
 //   node cli.mjs cache clean [--dry-run] [--force] [--home <dir>] [--json]
 //   node cli.mjs editor-prefs status [--json]
-//   node cli.mjs editor-prefs apply [--endpoint <host:port>] [--dry-run] [--home <dir>] [--json]
+//   node cli.mjs editor-prefs apply [--endpoint <host:port>] [--dry-run] [--force] [--home <dir>] [--json]
 //   node cli.mjs editor-prefs disable [--clear-endpoint] [--dry-run] [--json]
+//                        （Unity グローバル Cache Server 設定と、取り込み結果キャッシュ上書きのユーザー環境変数を対で扱う）
 //   node cli.mjs install plan [--install-dir <dir>] [--home <dir>] [--json]
 //   node cli.mjs _watchdog [--idle-timeout-sec <n>] [--home <dir>]   （内部用。acquire / start が切り離して起こす）
 //
@@ -54,6 +55,12 @@ import {
 import { cleanCache, getCacheStatus } from "./lib/cache.mjs";
 import { diagnoseSetupState, isExternalWindowsService } from "./lib/diagnose.mjs";
 import { buildInstallPlan, detectInstalledBinary, inspectWindowsService } from "./lib/installer.mjs";
+import {
+  applyImportResultCaching,
+  clearImportResultCaching,
+  readImportResultCaching,
+  resolveUserEnvBackend,
+} from "./lib/user-env.mjs";
 import { inspectWrapper, installWrapper } from "./lib/wrapper.mjs";
 import { ensureWatchdog, runWatchdog } from "./lib/watchdog.mjs";
 /* global process, console */
@@ -143,11 +150,16 @@ function usageText() {
     "  （acquire / start で起動するとアイドル自動停止ウォッチドッグも起こす。既定 900 秒、0 で無効）",
     "  leases list [--no-reap]         有効リース確認（既定で陳腐化リースを自動回収）",
     "  cache status | clean            キャッシュ容量確認・安全クリア",
-    "  editor-prefs status|apply|disable  Unity グローバル Cache Server 設定の確認・適用・無効化",
+    "  editor-prefs status|apply|disable  Unity グローバル Cache Server 設定と取り込み結果キャッシュ上書き（ユーザー環境変数）の確認・適用・解除",
     "  install plan                    公式インストーラ＋非サービス化手順の生成（読み取り専用）",
     "",
     "共通オプション: --home <dir>  --json  --dry-run",
   ].join("\n");
+}
+
+function formatImportResultCaching(s) {
+  if (!s.supported) return s.reason;
+  return `${s.name}=${s.value ?? "(未設定)"}${s.enabled ? "" : "（未反映）"} [${s.location}]`;
 }
 
 function emit(data, opts, renderText) {
@@ -180,6 +192,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const unityProcesses = defaultListUnityProcesses();
     const backend = resolveRegistryBackend();
     const editorPrefs = readGlobalCacheServerSettings(backend);
+    const importResultCaching = readImportResultCaching(resolveUserEnvBackend());
     const cache = await getCacheStatus(paths, config);
     const wrapper = inspectWrapper(paths);
     const diagnosis = diagnoseSetupState({
@@ -190,6 +203,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       service,
       server,
       editorPrefs,
+      importResultCaching,
       wrapper,
     });
     const payload = {
@@ -203,6 +217,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       leases,
       unityProcesses,
       editorPrefs,
+      importResultCaching,
       cache,
       diagnosis,
     };
@@ -221,6 +236,7 @@ export async function runCli(argv = process.argv.slice(2)) {
         `有効リース: ${d.leases.activeLeases.length} 件（回収: ${d.leases.reaped.length} 件）`,
         `稼働中 Unity: ${d.unityProcesses.length} 件`,
         `Unity グローバル設定: ${d.editorPrefs.supported ? `${d.editorPrefs.modeLabel} / ${d.editorPrefs.endpoint ?? "(未設定)"}` : d.editorPrefs.reason}`,
+        `取り込み結果キャッシュ上書き: ${formatImportResultCaching(d.importResultCaching)}`,
         `キャッシュ: ${d.cache.usedFormatted} / ${d.cache.maxFormatted} (${d.cache.usagePercent}%) [${d.cache.cacheDir}]`,
       ]
         .filter(Boolean)
@@ -430,58 +446,85 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "editor-prefs") {
     const backend = resolveRegistryBackend();
+    const envBackend = resolveUserEnvBackend();
     if (sub === "status" || !sub) {
-      const res = readGlobalCacheServerSettings(backend);
+      const res = { ...readGlobalCacheServerSettings(backend), importResultCaching: readImportResultCaching(envBackend) };
       emit(res, opts, (d) =>
-        d.supported
-          ? [
-              `バックエンド: ${d.backend} (${d.keyPath})`,
-              `状態: ${d.modeLabel}`,
-              `エンドポイント: ${d.endpoint ?? "(未設定)"}`,
-              `レジストリ値名: ${d.valueNames.mode} / ${d.valueNames.ip}`,
-            ].join("\n")
-          : d.reason
+        [
+          ...(d.supported
+            ? [
+                `バックエンド: ${d.backend} (${d.keyPath})`,
+                `状態: ${d.modeLabel}`,
+                `エンドポイント: ${d.endpoint ?? "(未設定)"}`,
+                `レジストリ値名: ${d.valueNames.mode} / ${d.valueNames.ip}`,
+              ]
+            : [d.reason]),
+          `取り込み結果キャッシュ上書き: ${formatImportResultCaching(d.importResultCaching)}`,
+        ].join("\n")
       );
       return 0;
     }
     if (sub === "apply") {
       const { config } = loadManagerConfig(homeDir);
       const endpoint = opts.endpoint || `${config.host}:${config.port}`;
-      const res = applyGlobalCacheServerSettings(backend, {
-        endpoint,
-        dryRun: Boolean(opts.dryRun),
-        force: Boolean(opts.force),
-      });
+      const dryRun = Boolean(opts.dryRun);
+      const prefs = applyGlobalCacheServerSettings(backend, { endpoint, dryRun, force: Boolean(opts.force) });
+      // 管理外の共有サーバを保護して止めた回は、環境変数も触らない（その Cache Server の運用に口を出さない）。
+      const importResultCaching = prefs.blocked
+        ? { ...readImportResultCaching(envBackend), dryRun, changed: false, skipped: true }
+        : applyImportResultCaching(envBackend, { dryRun });
+      const res = { ...prefs, importResultCaching };
       emit(res, opts, (d) => {
-        if (!d.supported) return d.reason;
         if (d.blocked) return `警告（スキップ）: ${d.reason}`;
+        const env = d.importResultCaching;
         return [
-          d.dryRun
-            ? "[dry-run] レジストリは書き換えていません。"
-            : d.changed
-              ? d.forced
-                ? `Unity グローバル Cache Server 設定を強制上書きしました（旧: ${d.overwroteEndpoint}）。`
-                : "Unity グローバル Cache Server 設定を適用しました。"
-              : "変更なし（適用済み）。",
-          `キー: ${d.keyPath}`,
-          `エンドポイント: ${d.endpoint}`,
+          !d.supported
+            ? d.reason
+            : d.dryRun
+              ? "[dry-run] レジストリは書き換えていません。"
+              : d.changed
+                ? d.forced
+                  ? `Unity グローバル Cache Server 設定を強制上書きしました（旧: ${d.overwroteEndpoint}）。`
+                  : "Unity グローバル Cache Server 設定を適用しました。"
+                : "Unity グローバル Cache Server 設定: 変更なし（適用済み）。",
+          ...(d.supported ? [`キー: ${d.keyPath}`, `エンドポイント: ${d.endpoint}`] : []),
+          !env.supported
+            ? env.reason
+            : env.dryRun
+              ? `[dry-run] ユーザー環境変数 ${env.after.name}=1 は書き込んでいません。`
+              : env.changed
+                ? `ユーザー環境変数 ${env.after.name}=1 を設定しました（以後に起動するシェル・Editor から有効）。`
+                : `ユーザー環境変数 ${env.after.name}=1: 変更なし（設定済み）。`,
         ].join("\n");
       });
-      return res.blocked ? 2 : 0;
+      return prefs.blocked ? 2 : 0;
     }
     if (sub === "disable") {
-      const res = disableGlobalCacheServerSettings(backend, {
-        clearEndpoint: Boolean(opts.clearEndpoint),
-        dryRun: Boolean(opts.dryRun),
+      const dryRun = Boolean(opts.dryRun);
+      const prefs = disableGlobalCacheServerSettings(backend, { clearEndpoint: Boolean(opts.clearEndpoint), dryRun });
+      const res = { ...prefs, importResultCaching: clearImportResultCaching(envBackend, { dryRun }) };
+      emit(res, opts, (d) => {
+        const env = d.importResultCaching;
+        return [
+          d.supported
+            ? d.dryRun
+              ? "[dry-run] レジストリは書き換えていません。"
+              : d.changed
+                ? "Unity グローバル Cache Server 設定を無効化しました。"
+                : "Unity グローバル Cache Server 設定: 変更なし（無効化済み）。"
+            : d.reason,
+          ...(d.supported ? [`キー: ${d.keyPath}`] : []),
+          !env.supported
+            ? env.reason
+            : env.keptForeignValue !== null
+              ? `ユーザー環境変数 ${env.before.name} は本ツールの値（1）ではないため残しました（現在: ${env.keptForeignValue}）。`
+              : env.dryRun
+                ? `[dry-run] ユーザー環境変数 ${env.before.name} は消していません。`
+                : env.changed
+                  ? `ユーザー環境変数 ${env.before.name} を削除しました。`
+                  : `ユーザー環境変数 ${env.before.name}: 変更なし（未設定）。`,
+        ].join("\n");
       });
-      emit(res, opts, (d) =>
-        d.supported
-          ? [
-              d.dryRun ? "[dry-run] レジストリは書き換えていません。" : d.changed ? "Unity グローバル Cache Server 設定を無効化しました。" : "変更なし（無効化済み）。",
-              `キー: ${d.keyPath}`,
-            ].join("\n")
-          : d.reason
-      );
       return 0;
     }
     throw new Error(`不明な editor-prefs サブコマンドです: ${sub}（使用可能: status / apply / disable）`);
@@ -495,6 +538,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     const plan = buildInstallPlan(config, { installDir: opts.installDir });
     const server = await getServerStatus(paths, config);
     const editorPrefs = readGlobalCacheServerSettings(resolveRegistryBackend());
+    const importResultCaching = readImportResultCaching(resolveUserEnvBackend());
     const diagnosis = diagnoseSetupState({
       config,
       managerConfigExists,
@@ -503,6 +547,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       service: plan.service,
       server,
       editorPrefs,
+      importResultCaching,
       wrapper: inspectWrapper(paths),
     });
     const res = { ...plan, diagnosis };

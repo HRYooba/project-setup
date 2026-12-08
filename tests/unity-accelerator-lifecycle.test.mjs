@@ -147,12 +147,19 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
     // 2. Unity グローバル設定（dry-run → apply → status）
     const dryPref = JSON.parse(runCli(["editor-prefs", "apply", "--dry-run", "--json"], baseEnv));
     assert.equal(dryPref.dryRun, true);
-    assert.equal(JSON.parse(runCli(["editor-prefs", "status", "--json"], baseEnv)).enabled, false);
+    assert.equal(dryPref.importResultCaching.changed, true);
+    const statusBefore = JSON.parse(runCli(["editor-prefs", "status", "--json"], baseEnv));
+    assert.equal(statusBefore.enabled, false);
+    assert.equal(statusBefore.importResultCaching.enabled, false);
+    // モックレジストリ指定時はユーザー環境変数もファイルモックへ向く（実機の HKCU\Environment に触れない）
+    assert.equal(statusBefore.importResultCaching.backend, "file-mock");
 
     const appliedPref = JSON.parse(runCli(["editor-prefs", "apply", "--json"], baseEnv));
     assert.equal(appliedPref.changed, true);
     assert.equal(appliedPref.after.enabled, true);
     assert.equal(appliedPref.after.endpoint, `127.0.0.1:${protoPort}`);
+    assert.equal(appliedPref.importResultCaching.after.value, "1");
+    assert.equal(JSON.parse(runCli(["editor-prefs", "apply", "--json"], baseEnv)).importResultCaching.changed, false);
 
     // 3. Bot A が acquire → スタブ Accelerator が自動起動し TCP/HTTP 到達
     const acqA = JSON.parse(
@@ -244,6 +251,8 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
     const disabled = JSON.parse(runCli(["editor-prefs", "disable", "--clear-endpoint", "--json"], baseEnv));
     assert.equal(disabled.after.enabled, false);
     assert.equal(disabled.after.endpoint, null);
+    assert.equal(disabled.importResultCaching.changed, true);
+    assert.equal(disabled.importResultCaching.after.value, null);
 
     const plan = JSON.parse(runCli(["install", "plan", "--json"], baseEnv));
     assert.equal(plan.steps.length, 5);
@@ -337,6 +346,7 @@ test("CLI 4 分岐診断（not-installed / partial / configured / external-confl
   );
   assert.equal(blockedPref.blocked, true);
   assert.equal(blockedPref.existingEndpoint, "10.20.30.40:10080");
+  assert.equal(blockedPref.importResultCaching.skipped, true);
 
   const forcedPref = JSON.parse(
     runCli(["editor-prefs", "apply", "--endpoint", `127.0.0.1:${protoPort}`, "--force", "--json"], commonEnv)

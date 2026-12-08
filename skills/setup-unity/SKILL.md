@@ -201,7 +201,7 @@ flowchart TD
   A4 -->|"導入しない"| C5["何もしない（Step 3 で見送りを報告）"]
 ```
 
-1. **`configured`（導入・設定済み）** — バイナリあり・Windows サービス無効（または未登録）・`127.0.0.1:10080` 設定済み・Unity グローバルレジストリ反映済み・固定パスのラッパー（`<home>/bin/unity-accel(.cmd)`）が現行の CLI を指している。
+1. **`configured`（導入・設定済み）** — バイナリあり・Windows サービス無効（または未登録）・`127.0.0.1:10080` 設定済み・Unity グローバルレジストリ反映済み・ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` 設定済み・固定パスのラッパー（`<home>/bin/unity-accel(.cmd)`）が現行の CLI を指している。
    - **何もしない（スキップ）**。Step 3 で「Unity Accelerator: 導入・設定済み（`127.0.0.1:10080`・非サービス・上限 50 GiB）」を 1 行報告するだけにする
 2. **`external-conflict`（管理外の既存環境あり）** — 例: Unity グローバル設定に `127.0.0.1:10080` 以外の社内共有サーバ IP が有効化されている（`external-editor-prefs`）、Windows サービス `UnityAccelerator`（表示名 "Unity Accelerator"。旧版は同名のサービス名）が稼働中／自動起動で別運用されている（`external-windows-service`）、または管理外プロセスがポートを占有している（`external-listener`）。
    - **上書きせず警告してスキップする**。`config set` と `editor-prefs apply` もコード側で競合を検知して exit 2 で止める。ユーザーが明示的に上書きを指示した場合のみ `--force` を付けて実行する
@@ -211,17 +211,17 @@ flowchart TD
      - `service-not-disabled` → `sc.exe stop UnityAccelerator` と `sc.exe config UnityAccelerator start= disabled`（管理者。sc.exe は表示名を受け付けないのでサービス名で指定する）
      - `manager-config` / `accelerator-config` → `config set --max-gb 50 --evict-gb 40`（`--dry-run` で事前確認可）
      - `wrapper` だけ → 引数なしの `config set`（固定パスのラッパーと CLI の複製を置き直す。既存のキャッシュ上限などは変えない。プラグイン更新で CLI が変わるたびに挙がる）
-     - `editor-prefs` → `editor-prefs apply --endpoint 127.0.0.1:10080`（`--dry-run` で事前確認可）
+     - `editor-prefs` / `import-result-caching` → `editor-prefs apply --endpoint 127.0.0.1:10080`（`--dry-run` で事前確認可。両方を対で冪等に入れる）
 4. **`not-installed`（未導入）** — 無条件には入れない。先に AskUserQuestion で「worktree 運用・エージェント作業の高速化用にローカル Unity Accelerator を導入しますか？（導入済み PC では自動スキップ、最大 50 GiB 使用）」と確認する。「導入しない」なら何もせず Step 3 で見送りを報告する（配った CLAUDE.md の手順は呼び口が無い PC では何もしないので、見送っても Unity 作業は壊れない）。「導入する」なら以下の順に導入・設定する（管理者権限が必要なインストーラ実行・サービス無効化・ライブレジストリ変更の前はそれぞれ改めて確認を取る）:
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" install plan` で公式インストーラ（`--mode unattended --tls-config none --enable-cdp false --admin-username <名前> --admin-password <実行時にランダム生成>`。unattended ではダッシュボード管理者の資格情報が必須で、無いと exit 1。平文をログやリポジトリに残さない）＋直後の Windows サービス停止・無効化手順を確認して実行。インストーラは管理者権限必須（UAC）で、GUI 実行形式なので `Start-Process -Wait` で待つ
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" config set --max-gb 50 --evict-gb 40`（`127.0.0.1:10080` / HTTP `18080`・`unity-accelerator.cfg` を非破壊マージ生成。固定パスのラッパー `%LOCALAPPDATA%\project-setup\unity-accelerator\bin\unity-accel.cmd`（POSIX シェル用 `bin/unity-accel`）と、それが呼ぶ CLI の複製 `app/` も置く）
-   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"` を適用）
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"`、ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` を適用。環境変数は以後に起動したシェル・Editor から効く。`editor-prefs disable` は値が `1` のときだけ消す）
 
 - **この工程は `apply.mjs` に入れない。** テンプレ同期（`sync-setup`）は sparse worktree で `apply.mjs` を直接走らせるため、PC 側設定を混ぜると各案件の同期 PR と責務が混線する。PC ローカルの Accelerator ツール本体は `skills/setup-unity/accelerator/` に分離しており、対象リポジトリのファイル（`ProjectSettings/EditorSettings.asset` 含む）は一切変更しない
 - **オンデマンド起動・停止モジュール**: `skills/setup-unity/accelerator/cli.mjs` は常駐サービスにせず使う時だけ起動するための `acquire` / `release` / `start` / `stop` / `leases list` / `cache status|clean`（アトミックな複数セッションリース管理・PID 生存/TTL による陳腐化リース自動回収・稼働中 `Unity.exe` ガード）を備えている。配備先の CLAUDE.md は Editor を起こすたびにラッパー経由で `acquire` / `release` を呼ぶ（呼び口がある PC だけ）
 - **固定パスのラッパー**: プラグインのキャッシュはバージョン別ディレクトリで更新のたびに場所が変わるため、ラッパーはキャッシュを指さず、`config set` が `<home>/app/` へ複製した CLI を相対で呼ぶ。複製の鮮度は診断（`wrapper`）が見る
 - **閉じ忘れ保険（アイドル自動停止）**: `acquire` / `start` で管理下の Accelerator を起こすと、ウォッチドッグ（`cli.mjs _watchdog`）も切り離して起こす（1 ホーム 1 体）。陳腐化リースを回収しながら、有効リース 0 件かつ稼働中 `Unity.exe` 0 件が `idleTimeoutSec`（既定 900 秒。`config set --idle-timeout-sec` または `acquire` / `start` の同名オプションで変更、0 で無効）続いたら停止して自身も終わる。明示の `release` / `stop` で止まった場合も数秒以内に終わる。`--pid` を付けない `acquire` は PID を持たない TTL だけのリース（既定 15 分）になる。リースが守るのは Editor が立つまでで、立った後は `Unity.exe` ガードが守る。release を忘れても、TTL 切れからアイドル秒数（計 約 30 分）で止まる
-- **4 GB 超の単一アーティファクト（例: 4.17 GB FBX）の注意点**: 既定の退避ヘッドルーム 10 GiB（上限 50 GiB / 退避目標 40 GiB）を保ち、バッチ取り込み時は `-cacheServerWaitForConnection 10000` / `-cacheServerWaitForUploadCompletion` / `-cacheServerEnableImportResultCaching` の併用（配る CLAUDE.md と同じ。Unity 6000.6 は EditorSettings の `m_CacheServerImportResultCachingEnabled: 0` だと取り込み結果を Accelerator へ載せず、テクスチャとシェーダのキャッシュだけになる。最後の引数（または環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED`）がリポジトリを変えずにそれを上書きする）、および巨大アセット取り込み時の十分な空き RAM 確保を推奨する
+- **4 GB 超の単一アーティファクト（例: 4.17 GB FBX）の注意点**: 既定の退避ヘッドルーム 10 GiB（上限 50 GiB / 退避目標 40 GiB）を保ち、バッチ取り込み時は `-cacheServerWaitForConnection 10000` / `-cacheServerWaitForUploadCompletion` / `-cacheServerEnableImportResultCaching` の併用（配る CLAUDE.md と同じ。Unity 6000.6 は EditorSettings の `m_CacheServerImportResultCachingEnabled: 0` だと取り込み結果を Accelerator へ載せず、テクスチャとシェーダのキャッシュだけになる。ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1`（`editor-prefs apply` が入れる）がリポジトリを変えずに GUI 起動を含めて上書きする。最後の引数は、環境変数が届いていない起動済みシェルからのバッチ起動にも効かせるための重ね掛け）、および巨大アセット取り込み時の十分な空き RAM 確保を推奨する
 
 ### Step 3: 結果報告
 

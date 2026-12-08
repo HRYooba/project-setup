@@ -23,6 +23,9 @@ const WRAPPER_CURRENT = { installed: true, current: true, cmdPath: WRAPPER_CMD }
 const WRAPPER_STALE = { installed: true, current: false, cmdPath: WRAPPER_CMD };
 const WRAPPER_ABSENT = { installed: false, current: false, cmdPath: WRAPPER_CMD };
 
+const IMPORT_CACHING_NAME = "UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED";
+const IMPORT_CACHING_ON = { supported: true, name: IMPORT_CACHING_NAME, value: "1", enabled: true };
+
 const CONFIGURED_INPUT = {
   config: BASE_CONFIG,
   managerConfigExists: true,
@@ -31,6 +34,7 @@ const CONFIGURED_INPUT = {
   service: { supported: true, serviceName: "Unity Accelerator", installed: true, running: false, startType: "DISABLED" },
   server: { status: "stopped" },
   editorPrefs: { supported: true, enabled: true, endpoint: "127.0.0.1:10080" },
+  importResultCaching: IMPORT_CACHING_ON,
   wrapper: WRAPPER_CURRENT,
 };
 
@@ -53,6 +57,24 @@ test("分岐 3 (partial): 他が揃っていてもラッパーが未配置・旧
     );
     assert.equal(res.checks.wrapperCurrent, false);
   }
+});
+
+test("分岐 3 (partial): 取り込み結果キャッシュ上書きの環境変数が 1 でなければ import-result-caching だけを不足に挙げる", () => {
+  for (const value of [null, "0", "true"]) {
+    const res = diagnoseSetupState({
+      ...CONFIGURED_INPUT,
+      importResultCaching: { supported: true, name: IMPORT_CACHING_NAME, value, enabled: false },
+    });
+    assert.equal(res.state, SETUP_STATE.PARTIAL, `value=${value}`);
+    assert.deepEqual(
+      res.missing.map((m) => m.code),
+      ["import-result-caching"]
+    );
+    assert.equal(res.checks.importResultCachingEnabled, false);
+  }
+  // 自動設定できない OS では不足に数えない
+  const unsupported = diagnoseSetupState({ ...CONFIGURED_INPUT, importResultCaching: { supported: false } });
+  assert.equal(unsupported.state, SETUP_STATE.CONFIGURED);
 });
 
 test("分岐 2a (external-conflict): 別 IP の共有 Cache Server が Enabled なら上書きせず警告スキップ", () => {
