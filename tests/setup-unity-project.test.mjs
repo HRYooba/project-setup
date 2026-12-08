@@ -307,10 +307,9 @@ test("unity-cli skill は上流版をそのまま配る（CLI 埋め込み版で
   const target = unityProject();
   runApply(target);
   const state = JSON.parse(readFileSync(join(target, ".claude", "sync-setup-state.json"), "utf8"));
-  if (!state["setup-unity"].unityPlugin) return; // clone できない環境では検証しない
 
   assert.ok(
-    state["setup-unity"].unityPlugin.placed.skills.includes("unity-cli"),
+    state["setup-unity"].unityPlugin?.placed.skills.includes("unity-cli"),
     "unity-cli を上流から配っていない"
   );
   assert.equal(
@@ -373,23 +372,18 @@ test("marketplace の pin が読めなくても配置は完了する", () => {
   const target = unityProject();
   const out = runApply(target, [], { SETUP_UNITY_MARKETPLACES_DIR: tempDir("empty-marketplaces-") });
 
-  assert.match(out, /公式 unity プラグイン: (導入しました|導入済み|見送りました)/);
+  assert.match(out, /公式 unity プラグイン: 導入しました/);
 });
 
 test("公式 unity プラグインの skills は直置きされ、出所の sha を記録する", () => {
   // プラグインとして入れると実体は ~/.claude/plugins/cache/ へ行き、そこから読まれる。
   // 配備先のリポジトリを正本にするには直置きしかない。
   const target = unityProject();
-  const first = runApply(target);
+  runApply(target);
   const state = JSON.parse(readFileSync(join(target, ".claude", "sync-setup-state.json"), "utf8"));
   const plugin = state["setup-unity"].unityPlugin;
 
-  // clone できない環境（git 無し・オフライン）では見送られる。そこまでは確かめない。
-  if (!plugin) {
-    assert.match(first, /公式 unity プラグインの skills: 見送りました/);
-    return;
-  }
-
+  assert.ok(plugin, "上流プラグインの配置を記録していない");
   assert.match(plugin.sha, /^[0-9a-f]{40}$/, "sha を記録していない");
   assert.ok(plugin.placed.skills.length > 0, "配った skill 名を記録していない");
   const skillsDir = join(target, ".claude", "skills");
@@ -421,7 +415,7 @@ test("上流から消えた skill は配備先からも消え、伏せる設定�
   const statePath = join(target, ".claude", "sync-setup-state.json");
   const settingsPath = join(target, ".claude", "settings.json");
   const state = JSON.parse(readFileSync(statePath, "utf8"));
-  if (!state["setup-unity"].unityPlugin) return; // clone できない環境では検証しない
+  assert.ok(state["setup-unity"].unityPlugin, "上流プラグインの配置を記録していない");
 
   // 「前回は配ったが上流にはもう無い」skill を作る。
   const ghost = "ghost-skill";
@@ -446,8 +440,8 @@ test("上流から消えた skill は配備先からも消え、伏せる設定�
   );
 });
 
-// 上流の構成が変わった場合の挙動は、本物の上流に hooks/ が生えるのを待てない。
-// 偽の上流を立てて SETUP_UNITY_PLUGIN_REPO で差し替える。
+// 上流の構成ごとの挙動は、テストごとに偽の上流を立てて SETUP_UNITY_PLUGIN_REPO で差し替えて確かめる
+// （差し替えないテストが使う既定の偽上流は helpers.mjs）。
 function fakeUpstream(build) {
   const repo = tempDir("unity-upstream-");
   build(repo);
@@ -528,7 +522,7 @@ test("配備先が自分で置いた skillOverrides は奪わない", () => {
   const settingsPath = join(target, ".claude", "settings.json");
   const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
   const name = Object.keys(settings.skillOverrides)[0];
-  if (!name) return; // clone できない環境では検証しない
+  assert.ok(name, "伏せる skillOverrides を書いていない");
   settings.skillOverrides[name] = "on";
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", "utf8");
 
