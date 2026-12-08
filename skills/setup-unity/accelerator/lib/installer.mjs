@@ -1,7 +1,7 @@
 // Unity Accelerator の導入状態確認（読み取り専用）と、非サービス導入計画の生成。
 //
 // 方針:
-//   - Windows 公式インストーラは既定で Windows サービス "Unity Accelerator" を登録・常駐起動する。
+//   - Windows 公式インストーラは既定で Windows サービス "UnityAccelerator"（表示名 "Unity Accelerator"）を登録・常駐起動する。
 //   - 本プロジェクトでは常駐させないオンデマンド運用のため、導入後にサービスを停止＋無効化（Disabled）し、
 //     以後は本ツールの `acquire` / `start` が `unity-accelerator.exe run --persist <dir>` を直接起動する。
 //
@@ -60,16 +60,20 @@ export function detectInstalledBinary(
 }
 
 /**
- * Windows サービス "Unity Accelerator" の登録・起動状態を読み取り専用で確認する。
+ * Windows サービス "UnityAccelerator"（旧名 "Unity Accelerator" も）の登録・起動状態を読み取り専用で確認する。
  * テスト用に環境変数 UNITY_ACCELERATOR_MOCK_SERVICE（none / disabled / running / auto-stopped / demand-stopped）で差し替え可能。
  */
 export function inspectWindowsService({
   platform = process.platform,
   env = process.env,
-  serviceName = OFFICIAL_INSTALLER.windowsServiceName,
+  serviceName = null,
   queryFn = null,
 } = {}) {
+  const candidates = serviceName
+    ? [serviceName]
+    : [OFFICIAL_INSTALLER.windowsServiceName, ...OFFICIAL_INSTALLER.legacyWindowsServiceNames];
   if (env.UNITY_ACCELERATOR_MOCK_SERVICE !== undefined) {
+    const serviceName = candidates[0];
     const mode = env.UNITY_ACCELERATOR_MOCK_SERVICE.trim().toLowerCase();
     if (mode === "none" || mode === "") {
       return { supported: true, serviceName, installed: false, running: false, startType: null };
@@ -88,7 +92,7 @@ export function inspectWindowsService({
     }
   }
   if (platform !== "win32") {
-    return { supported: false, installed: false, running: false, startType: null };
+    return { supported: false, serviceName: candidates[0], installed: false, running: false, startType: null };
   }
   const run =
     queryFn ||
@@ -103,20 +107,21 @@ export function inspectWindowsService({
       }
     });
 
-  const q = run(["query", serviceName]);
-  if (!q.ok) {
-    return { supported: true, serviceName, installed: false, running: false, startType: null };
+  for (const name of candidates) {
+    const q = run(["query", name]);
+    if (!q.ok) continue;
+    const running = /STATE\s*:\s*\d+\s+RUNNING/i.test(q.stdout);
+    const qc = run(["qc", name]);
+    const startMatch = qc.ok ? qc.stdout.match(/START_TYPE\s*:\s*\d+\s+(\S+)/i) : null;
+    return {
+      supported: true,
+      serviceName: name,
+      installed: true,
+      running,
+      startType: startMatch ? startMatch[1] : null,
+    };
   }
-  const running = /STATE\s*:\s*\d+\s+RUNNING/i.test(q.stdout);
-  const qc = run(["qc", serviceName]);
-  const startMatch = qc.ok ? qc.stdout.match(/START_TYPE\s*:\s*\d+\s+(\S+)/i) : null;
-  return {
-    supported: true,
-    serviceName,
-    installed: true,
-    running,
-    startType: startMatch ? startMatch[1] : null,
-  };
+  return { supported: true, serviceName: candidates[0], installed: false, running: false, startType: null };
 }
 
 /**
@@ -138,16 +143,26 @@ export function buildInstallPlan(config, opts = {}) {
     {
       step: 2,
       title: "管理者権限で unattended インストール（TLS 無効・ローカル用ディレクトリ指定）",
+      // ダッシュボード管理者のパスワードは実行時に乱数で作り、平文をどこにも残さない。
       command:
-        `& "$env:TEMP\\${installerFileName}" --mode unattended --tls-config none ` +
-        `--install-dir "${installDir}" --storage-dir "${config.persistDir}" ` +
-        `--admin-username admin --admin-password "<STRONG_LOCAL_PASSWORD>"`,
-      note: "公式インストーラは Windows サービスを自動登録して開始するため、直後の Step 3 で必ず停止＋無効化する。",
+        `$b = New-Object byte[] 18; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); ` +
+        `$pw = [Convert]::ToBase64String($b) -replace '[+/]','x'; ` +
+        `$p = Start-Process -Wait -PassThru -FilePath "$env:TEMP\\${installerFileName}" -ArgumentList ` +
+        `'--mode','unattended','--tls-config','none','--enable-cdp','false',` +
+        `'--action-on-existing-install-found','reconfigure',` +
+        `'--install-dir','"${installDir}"','--storage-dir','"${config.persistDir}"',` +
+        `'--admin-username','local','--admin-password',$pw; $pw = $null; $p.ExitCode`,
+      note:
+        "管理者 PowerShell で実行する（インストーラのマニフェストが requireAdministrator）。" +
+        "unattended では --admin-username / --admin-password が必須（無いと exit 1。理由は %TEMP%\\installbuilder_installer.log に出る）。" +
+        "インストーラは GUI 実行形式で & では完了を待たないため Start-Process -Wait で呼ぶ。" +
+        `公式インストーラはサービス "${OFFICIAL_INSTALLER.windowsServiceName}" を自動登録して開始するため、直後の Step 3 で必ず停止＋無効化する。`,
     },
     {
       step: 3,
       title: "常駐 Windows サービスを停止・無効化（オンデマンド専用にする）",
-      command: `sc.exe stop "${OFFICIAL_INSTALLER.windowsServiceName}"; sc.exe config "${OFFICIAL_INSTALLER.windowsServiceName}" start= disabled`,
+      // sc.exe はサービス名しか受け付けない（表示名 "Unity Accelerator" では 1060 で失敗する）。
+      command: `sc.exe stop ${OFFICIAL_INSTALLER.windowsServiceName}; sc.exe config ${OFFICIAL_INSTALLER.windowsServiceName} start= disabled; sc.exe qc ${OFFICIAL_INSTALLER.windowsServiceName}`,
     },
     {
       step: 4,

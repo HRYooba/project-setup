@@ -76,7 +76,17 @@ export function defaultProbeAgentHealth(host, httpPort, timeoutMs = 1000) {
   });
 }
 
+// `unity-accelerator run` は待ち受け本体の子プロセス（`tool wrun`）を起こす。Windows で親だけを
+// TerminateProcess すると子がポートを握ったまま残るため、プロセスツリーごと終わらせる。
 export function defaultKillProcess(pid, { platform = process.platform } = {}) {
+  if (platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+      return true;
+    } catch {
+      // 既に居ない、または taskkill が使えない。下の process.kill で判定する。
+    }
+  }
   try {
     process.kill(pid, "SIGTERM");
     return true;

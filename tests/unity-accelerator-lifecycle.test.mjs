@@ -249,6 +249,12 @@ test("オンデマンド起動・複数 bot 共存・陳腐化リース回収・
     assert.equal(plan.steps.length, 5);
     assert.match(plan.downloadUrl, /unity-accelerator-v1\.6\.19/);
     assert.match(plan.steps[4].command, /skills\/setup-unity\/accelerator\/cli\.mjs/);
+    // v1.6.19 の unattended は管理者資格情報が必須。パスワードは実行時の乱数で、固定値を埋めない
+    assert.match(plan.steps[1].command, /'--admin-username','local','--admin-password',\$pw/);
+    assert.match(plan.steps[1].command, /RandomNumberGenerator/);
+    assert.match(plan.steps[1].command, /Start-Process -Wait/);
+    // sc.exe はサービス名で指定する（表示名では 1060）
+    assert.match(plan.steps[2].command, /sc\.exe config UnityAccelerator start= disabled/);
   } finally {
     if (startedPid) {
       try {
@@ -274,17 +280,28 @@ test("CLI 4 分岐診断（not-installed / partial / configured / external-confl
     UNITY_ACCELERATOR_MOCK_BINARY: "missing",
   };
 
+  // manager.json が無い間は既定ポート 10080 を見る。この PC で本物の Accelerator が動いていれば、
+  // それは管理外のリスナーとして競合に分類されるのが正しい（テストの都合で本物を止めない）。
+  const defaultPortBusy = await probePort(10080);
+
   // 1. not-installed
   const sNotInstalled = JSON.parse(runCli(["status", "--json"], commonEnv));
-  assert.equal(sNotInstalled.diagnosis.state, "not-installed");
-  assert.equal(sNotInstalled.diagnosis.action, "install-all");
+  if (defaultPortBusy) {
+    assert.equal(sNotInstalled.diagnosis.state, "external-conflict");
+    assert.ok(sNotInstalled.diagnosis.conflicts.some((c) => c.code === "external-listener"));
+  } else {
+    assert.equal(sNotInstalled.diagnosis.state, "not-installed");
+    assert.equal(sNotInstalled.diagnosis.action, "install-all");
+  }
 
   // 2. partial（バイナリのみ存在）
   const sPartial = JSON.parse(
     runCli(["status", "--json"], { ...commonEnv, UNITY_ACCELERATOR_MOCK_BINARY: "C:\\fake\\unity-accelerator.exe" })
   );
-  assert.equal(sPartial.diagnosis.state, "partial");
-  assert.equal(sPartial.diagnosis.action, "apply-missing");
+  if (!defaultPortBusy) {
+    assert.equal(sPartial.diagnosis.state, "partial");
+    assert.equal(sPartial.diagnosis.action, "apply-missing");
+  }
 
   // 3. 不足分を適用して configured へ到達
   runCli(

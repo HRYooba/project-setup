@@ -206,9 +206,13 @@ export function loadManagerConfig(homeDir, opts = {}) {
 /**
  * unity-accelerator.cfg の内容を非破壊マージして生成する。
  * Accelerator 自身が書き込む AgentID / AgentName / DashboardPassword / LastUsed* 等は温存する。
+ * キー名は v1.6.19 の `unity-accelerator config help` に合わせる（利用統計の送信可否は CDPOptIn）。
  */
 export function buildAcceleratorCfg(managerConfig, existingCfg = {}) {
-  const base = existingCfg && typeof existingCfg === "object" && !Array.isArray(existingCfg) ? existingCfg : {};
+  const source = existingCfg && typeof existingCfg === "object" && !Array.isArray(existingCfg) ? existingCfg : {};
+  // DisableUsageStats は実バイナリに無いキー。過去の版が書いた分を取り除く。
+  // eslint-disable-next-line no-unused-vars
+  const { DisableUsageStats, ...base } = source;
   return {
     ...base,
     IP: managerConfig.host,
@@ -221,7 +225,7 @@ export function buildAcceleratorCfg(managerConfig, existingCfg = {}) {
     CacheEvictUntilUsedPercent: -1,
     CacheMinFreeBytes: -1,
     CacheMinFreePercent: managerConfig.minFreePercent,
-    DisableUsageStats: true,
+    CDPOptIn: false,
   };
 }
 

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { GIB } from "../skills/setup-unity/accelerator/lib/constants.mjs";
 import {
   acceleratorCfgPath,
+  buildAcceleratorCfg,
   formatBytes,
   loadManagerConfig,
   parseByteSize,
@@ -71,7 +72,37 @@ test("unity-accelerator.cfg の既存キー（AgentID 等）を温存して非�
   assert.equal(written.CacheDir, customCache);
   assert.equal(written.CacheMaxUsedBytes, 60 * GIB);
   assert.equal(written.CacheEvictUntilUsedBytes, 48 * GIB);
-  assert.equal(written.DisableUsageStats, true);
+  assert.equal(written.CDPOptIn, false);
+});
+
+// v1.6.19 の `unity-accelerator config help` が列挙するキー（実機で取得）。
+// 生成する cfg のキーがここに無ければ、実バイナリが読まない値を書いていることになる。
+const V1_6_19_CONFIG_KEYS = new Set([
+  "DashboardPassword", "EnvironmentType", "IP", "LastUsedIP", "HTTPPort", "LastUsedHTTPPort", "ProtobufPort",
+  "LastUsedProtobufPort", "OrgID", "AgentHostName", "CertPEM", "KeyPEM", "MetricReportInterval",
+  "MetricsUpdateInterval", "CDPOptIn", "CDPAgentUUID", "Debug", "LogUploadEventsBuffer", "InstallDir", "LogDir",
+  "RuntimeDir", "CacheDir", "CacheDirSplit", "CacheMonitorInterval", "CacheMinFreeBytes", "CacheMinFreePercent",
+  "CacheEvictUntilFreeBytes", "CacheEvictUntilFreePercent", "CacheMaxUsedBytes", "CacheMaxUsedPercent",
+  "CacheEvictUntilUsedBytes", "CacheEvictUntilUsedPercent", "CacheMaxPending", "CacheNoAccessTimes", "HTTPProxy",
+  "HTTPSProxy", "DefaultHTTPTimeout", "DefaultHTTPKeepAlive", "DefaultHTTPInsecureSkipVerify",
+  "DefaultHTTPAutoEnableHTTP2", "DefaultHTTPAttempts", "DefaultHTTPDelay", "DefaultHTTPChunkSize",
+  "ProtobufPerStreamBuffer", "ProtobufTLSRequired", "ProtobufAuthRequired", "ProtobufBlobHashRequired",
+  "ProtobufBlobHashValidateGets", "ProtobufBlobHashValidatePuts", "ProtobufForwardPuts", "ProtobufForwardPutsQueue",
+  "ProtobufForwardPutsConcurrency", "ProtobufForwardPutsErrorRateLimit", "ProtobufForwardPutsErrorRateInterval",
+  "ProtobufForwardPutsErrorRatePunishment", "ProtobufGetWorkerPoolSize", "ProtobufRetrieveItems",
+  "ProtobufRetrieveItemsConcurrency", "ProtobufRetrieveItemsInterval", "ProtobufStaleConnectionTimeout",
+]);
+
+test("生成する unity-accelerator.cfg のキーは v1.6.19 の実バイナリが読むキーだけで、旧 DisableUsageStats は取り除く", () => {
+  const home = tempDir("ua-cfg-schema-");
+  const { config } = loadManagerConfig(home);
+  const generated = buildAcceleratorCfg(config, { DisableUsageStats: true, CDPAgentUUID: "keep" });
+  for (const key of Object.keys(generated)) {
+    assert.ok(V1_6_19_CONFIG_KEYS.has(key), `実バイナリに無いキーを書いている: ${key}`);
+  }
+  assert.equal("DisableUsageStats" in generated, false);
+  assert.equal(generated.CDPAgentUUID, "keep");
+  assert.equal(generated.CDPOptIn, false);
 });
 
 test("loopback 以外の host は既定で拒否し、明示許可時は警告を出す", () => {

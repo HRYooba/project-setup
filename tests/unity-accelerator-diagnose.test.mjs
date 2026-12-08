@@ -146,3 +146,27 @@ test("分岐 4 (not-installed): 未導入かつ競合なしなら全体導入フ
   assert.ok(res.missing.some((m) => m.code === "editor-prefs"));
   assert.ok(res.missing.some((m) => m.code === "wrapper"));
 });
+
+test("Windows サービスはサービス名 UnityAccelerator を見て、無ければ旧名 \"Unity Accelerator\" も見る", async () => {
+  const { inspectWindowsService } = await import("../skills/setup-unity/accelerator/lib/installer.mjs");
+  const queried = [];
+  const svc = (registered) => (args) => {
+    queried.push(args[1]);
+    if (args[1] !== registered) return { ok: false, stdout: "" };
+    if (args[0] === "query") return { ok: true, stdout: "STATE              : 1  STOPPED" };
+    return { ok: true, stdout: "START_TYPE         : 4   DISABLED" };
+  };
+  const env = {};
+  const current = inspectWindowsService({ platform: "win32", env, queryFn: svc("UnityAccelerator") });
+  assert.equal(current.serviceName, "UnityAccelerator");
+  assert.equal(current.installed, true);
+  assert.equal(current.startType, "DISABLED");
+
+  const legacy = inspectWindowsService({ platform: "win32", env, queryFn: svc("Unity Accelerator") });
+  assert.equal(legacy.serviceName, "Unity Accelerator");
+  assert.equal(legacy.installed, true);
+
+  const none = inspectWindowsService({ platform: "win32", env, queryFn: svc("other") });
+  assert.equal(none.installed, false);
+  assert.equal(none.serviceName, "UnityAccelerator");
+});

@@ -68,5 +68,9 @@ export const OFFICIAL_INSTALLER = Object.freeze({
     "https://download-accelerator.unity3d.com/v1.6.19+g101b198b/linux/unity-accelerator-v1.6.19+g101b198b-linux-x64-installer.run",
   defaultWindowsInstallDir: "C:\\Program Files\\Unity\\accelerator",
   defaultWindowsBinary: "C:\\Program Files\\Unity\\accelerator\\unity-accelerator.exe",
-  windowsServiceName: "Unity Accelerator",
+  // sc.exe が受け付けるのはサービス名。v1.6.19 の公式インストーラが登録するのは "UnityAccelerator"
+  // （表示名が "Unity Accelerator"）。インストーラ自身も旧版の名前として "Unity Accelerator" を探すので両方見る。
+  windowsServiceName: "UnityAccelerator",
+  windowsServiceDisplayName: "Unity Accelerator",
+  legacyWindowsServiceNames: Object.freeze(["Unity Accelerator"]),
 });

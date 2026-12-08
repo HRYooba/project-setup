@@ -203,17 +203,17 @@ flowchart TD
 
 1. **`configured`（導入・設定済み）** — バイナリあり・Windows サービス無効（または未登録）・`127.0.0.1:10080` 設定済み・Unity グローバルレジストリ反映済み・固定パスのラッパー（`<home>/bin/unity-accel(.cmd)`）が現行の CLI を指している。
    - **何もしない（スキップ）**。Step 3 で「Unity Accelerator: 導入・設定済み（`127.0.0.1:10080`・非サービス・上限 50 GiB）」を 1 行報告するだけにする
-2. **`external-conflict`（管理外の既存環境あり）** — 例: Unity グローバル設定に `127.0.0.1:10080` 以外の社内共有サーバ IP が有効化されている（`external-editor-prefs`）、Windows サービス `"Unity Accelerator"` が稼働中／自動起動で別運用されている（`external-windows-service`）、または管理外プロセスがポートを占有している（`external-listener`）。
+2. **`external-conflict`（管理外の既存環境あり）** — 例: Unity グローバル設定に `127.0.0.1:10080` 以外の社内共有サーバ IP が有効化されている（`external-editor-prefs`）、Windows サービス `UnityAccelerator`（表示名 "Unity Accelerator"。旧版は同名のサービス名）が稼働中／自動起動で別運用されている（`external-windows-service`）、または管理外プロセスがポートを占有している（`external-listener`）。
    - **上書きせず警告してスキップする**。`config set` と `editor-prefs apply` もコード側で競合を検知して exit 2 で止める。ユーザーが明示的に上書きを指示した場合のみ `--force` を付けて実行する
 3. **`partial`（一部未設定）** — 競合は無く、バイナリ・設定・レジストリ・ラッパーの一部だけが入っている状態。
    - `diagnosis.missing` に挙がった不足分だけを冪等に適用する:
      - `binary` → `install plan` に従って導入（導入直後にサービスを停止・無効化）
-     - `service-not-disabled` → `sc.exe stop "Unity Accelerator"` と `sc.exe config "Unity Accelerator" start= disabled`
+     - `service-not-disabled` → `sc.exe stop UnityAccelerator` と `sc.exe config UnityAccelerator start= disabled`（管理者。sc.exe は表示名を受け付けないのでサービス名で指定する）
      - `manager-config` / `accelerator-config` → `config set --max-gb 50 --evict-gb 40`（`--dry-run` で事前確認可）
      - `wrapper` だけ → 引数なしの `config set`（固定パスのラッパーと CLI の複製を置き直す。既存のキャッシュ上限などは変えない。プラグイン更新で CLI が変わるたびに挙がる）
      - `editor-prefs` → `editor-prefs apply --endpoint 127.0.0.1:10080`（`--dry-run` で事前確認可）
 4. **`not-installed`（未導入）** — 無条件には入れない。先に AskUserQuestion で「worktree 運用・エージェント作業の高速化用にローカル Unity Accelerator を導入しますか？（導入済み PC では自動スキップ、最大 50 GiB 使用）」と確認する。「導入しない」なら何もせず Step 3 で見送りを報告する（配った CLAUDE.md の手順は呼び口が無い PC では何もしないので、見送っても Unity 作業は壊れない）。「導入する」なら以下の順に導入・設定する（管理者権限が必要なインストーラ実行・サービス無効化・ライブレジストリ変更の前はそれぞれ改めて確認を取る）:
-   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" install plan` で公式インストーラ（`--mode unattended --tls-config none`）＋直後の Windows サービス停止・無効化手順を確認して実行
+   - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" install plan` で公式インストーラ（`--mode unattended --tls-config none --enable-cdp false --admin-username <名前> --admin-password <実行時にランダム生成>`。unattended ではダッシュボード管理者の資格情報が必須で、無いと exit 1。平文をログやリポジトリに残さない）＋直後の Windows サービス停止・無効化手順を確認して実行。インストーラは管理者権限必須（UAC）で、GUI 実行形式なので `Start-Process -Wait` で待つ
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" config set --max-gb 50 --evict-gb 40`（`127.0.0.1:10080` / HTTP `18080`・`unity-accelerator.cfg` を非破壊マージ生成。固定パスのラッパー `%LOCALAPPDATA%\project-setup\unity-accelerator\bin\unity-accel.cmd`（POSIX シェル用 `bin/unity-accel`）と、それが呼ぶ CLI の複製 `app/` も置く）
    - `node "${CLAUDE_PLUGIN_ROOT}/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply`（`HKCU\Software\Unity Technologies\Unity Editor 5.x` の `CacheServer2Mode_h2556075229 = 0 (Enabled)` と `CacheServer2IPAddress_h2809335089 = "127.0.0.1:10080\0"` を適用）
 

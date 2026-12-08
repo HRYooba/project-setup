@@ -172,8 +172,9 @@ export function createWindowsRegistryBackend({ regPathPs = UNITY_EDITOR_PREFS_RE
         "if ($k.GetValueNames() -notcontains $n) { Write-Output 'null'; exit 0 }",
         "$kind = [string]$k.GetValueKind($n)",
         "$val = $k.GetValue($n)",
-        "if ($kind -eq 'Binary') { $b64 = [Convert]::ToBase64String([byte[]]$val); @{ type='Binary'; base64=$b64 } | ConvertTo-Json -Compress }",
-        "else { @{ type=$kind; value=$val } | ConvertTo-Json -Compress }",
+        // if と else は同じ文に置く。"; " で区切ると else が独立したコマンドとして解釈され、値がある時だけ失敗する。
+        "if ($kind -eq 'Binary') { $b64 = [Convert]::ToBase64String([byte[]]$val); @{ type='Binary'; base64=$b64 } | ConvertTo-Json -Compress } " +
+          "else { @{ type=$kind; value=$val } | ConvertTo-Json -Compress }",
       ].join("; ");
       const raw = runPs(script, { UA_REG_NAME: valueName });
       if (!raw || raw === "null") return null;

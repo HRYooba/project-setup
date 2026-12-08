@@ -5,12 +5,14 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+/* global process */
 import { CACHE_SERVER2_MODE } from "../skills/setup-unity/accelerator/lib/constants.mjs";
 import {
   IP_VALUE_NAME,
   MODE_VALUE_NAME,
   applyGlobalCacheServerSettings,
   createFileRegistryBackend,
+  createWindowsRegistryBackend,
   createMemoryRegistryBackend,
   decodeUnityStringBinary,
   disableGlobalCacheServerSettings,
@@ -135,4 +137,14 @@ test("別 IP が残っていても Mode=Disabled(1) なら競合扱いせず適�
   assert.equal(applied.blocked, false);
   assert.equal(applied.changed, true);
   assert.equal(readGlobalCacheServerSettings(backend).endpoint, "127.0.0.1:10080");
+});
+
+test("Windows バックエンドは値が存在するときも読める（読み取り専用・既存の HKCU 値で確認）", { skip: process.platform !== "win32" }, () => {
+  // 値が無い場合は早期 exit するため、値がある場合の分岐だけが壊れていても気づけない。
+  // ホストを変えないよう、どの Windows にもある値を読むだけにする。
+  const backend = createWindowsRegistryBackend({ regPathPs: "HKCU:\\Control Panel\\Desktop" });
+  const value = backend.readValue("WheelScrollLines");
+  assert.ok(value, "既存の値を読めなかった");
+  assert.equal(value.type, "String");
+  assert.equal(backend.readValue("project-setup-no-such-value"), null);
 });
