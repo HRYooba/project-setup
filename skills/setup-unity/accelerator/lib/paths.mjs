@@ -27,24 +27,11 @@ export function defaultAcceleratorHome({ platform = process.platform, env = proc
 
 export function resolvePaths(homeDir) {
   const home = resolve(homeDir || defaultAcceleratorHome());
-  const runtimeDir = join(home, "runtime");
-  const defaultPersistDir = join(home, "persist");
-  const defaultCacheDir = join(home, "cache");
   return {
     home,
     managerConfigPath: join(home, "manager.json"),
-    runtimeDir,
-    serverStatePath: join(runtimeDir, "server.json"),
-    leasesDir: join(runtimeDir, "leases"),
-    leasesLockPath: join(runtimeDir, "leases.lock"),
-    logPath: join(runtimeDir, "accelerator.log"),
-    watchdogStatePath: join(runtimeDir, "watchdog.json"),
-    watchdogLogPath: join(runtimeDir, "watchdog.log"),
-    // 固定パスの呼び出し口。プラグインのキャッシュはバージョン別ディレクトリで更新のたびに場所が変わるため、
-    // CLI 一式を appDir へ複製し、binDir のラッパーはそこを相対で指す。
-    binDir: join(home, "bin"),
-    appDir: join(home, "app"),
-    defaultPersistDir,
-    defaultCacheDir,
+    // サービスの --persist（unity-accelerator.cfg とログの置き場）とキャッシュ本体。
+    defaultPersistDir: join(home, "persist"),
+    defaultCacheDir: join(home, "cache"),
   };
 }

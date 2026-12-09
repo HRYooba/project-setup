@@ -1,9 +1,7 @@
-// Unity Accelerator の導入状態確認（読み取り専用）と、非サービス導入計画の生成。
+// Unity Accelerator の導入状態確認（読み取り専用）と、導入計画の生成。
 //
-// 方針:
-//   - Windows 公式インストーラは既定で Windows サービス "UnityAccelerator"（表示名 "Unity Accelerator"）を登録・常駐起動する。
-//   - 本プロジェクトでは常駐させないオンデマンド運用のため、導入後にサービスを停止＋無効化（Disabled）し、
-//     以後は本ツールの `acquire` / `start` が `unity-accelerator.exe run --persist <dir>` を直接起動する。
+// 常駐は公式インストーラが登録する Windows サービス "UnityAccelerator"（表示名 "Unity Accelerator"）に任せる。
+// 自動起動・稼働中のまま使い、本ツールはサービスを止めたり無効化したりしない。
 //
 // 依存なし（Node 標準のみ）。
 
@@ -42,7 +40,7 @@ export function detectInstalledBinary(
     ((cmd) => {
       try {
         const tool = platform === "win32" ? "where.exe" : "which";
-        const out = execFileSync(tool, [cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        const out = execFileSync(tool, [cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
         const first = out
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -61,7 +59,9 @@ export function detectInstalledBinary(
 
 /**
  * Windows サービス "UnityAccelerator"（旧名 "Unity Accelerator" も）の登録・起動状態を読み取り専用で確認する。
- * テスト用に環境変数 UNITY_ACCELERATOR_MOCK_SERVICE（none / disabled / running / auto-stopped / demand-stopped）で差し替え可能。
+ * persistDir はサービスのコマンドラインの --persist（unity-accelerator.cfg を読む場所。読めなければ null）。
+ * テスト用に環境変数 UNITY_ACCELERATOR_MOCK_SERVICE（none / disabled / running / auto-stopped / demand-stopped）と
+ * UNITY_ACCELERATOR_MOCK_SERVICE_PERSIST で差し替え可能。
  */
 export function inspectWindowsService({
   platform = process.platform,
@@ -73,26 +73,21 @@ export function inspectWindowsService({
     ? [serviceName]
     : [OFFICIAL_INSTALLER.windowsServiceName, ...OFFICIAL_INSTALLER.legacyWindowsServiceNames];
   if (env.UNITY_ACCELERATOR_MOCK_SERVICE !== undefined) {
-    const serviceName = candidates[0];
-    const mode = env.UNITY_ACCELERATOR_MOCK_SERVICE.trim().toLowerCase();
-    if (mode === "none" || mode === "") {
-      return { supported: true, serviceName, installed: false, running: false, startType: null };
-    }
-    if (mode === "disabled") {
-      return { supported: true, serviceName, installed: true, running: false, startType: "DISABLED" };
-    }
-    if (mode === "running") {
-      return { supported: true, serviceName, installed: true, running: true, startType: "AUTO_START" };
-    }
-    if (mode === "auto-stopped") {
-      return { supported: true, serviceName, installed: true, running: false, startType: "AUTO_START" };
-    }
-    if (mode === "demand-stopped") {
-      return { supported: true, serviceName, installed: true, running: false, startType: "DEMAND_START" };
-    }
+    const name = candidates[0];
+    const persistDir = env.UNITY_ACCELERATOR_MOCK_SERVICE_PERSIST || null;
+    const mocks = {
+      disabled: { running: false, startType: "DISABLED" },
+      running: { running: true, startType: "AUTO_START" },
+      "auto-stopped": { running: false, startType: "AUTO_START" },
+      "demand-stopped": { running: false, startType: "DEMAND_START" },
+    };
+    const mock = mocks[env.UNITY_ACCELERATOR_MOCK_SERVICE.trim().toLowerCase()];
+    return mock
+      ? { supported: true, serviceName: name, installed: true, ...mock, persistDir }
+      : { supported: true, serviceName: name, installed: false, running: false, startType: null, persistDir: null };
   }
   if (platform !== "win32") {
-    return { supported: false, serviceName: candidates[0], installed: false, running: false, startType: null };
+    return { supported: false, serviceName: candidates[0], installed: false, running: false, startType: null, persistDir: null };
   }
   const run =
     queryFn ||
@@ -100,7 +95,7 @@ export function inspectWindowsService({
       try {
         return {
           ok: true,
-          stdout: execFileSync("sc.exe", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+          stdout: execFileSync("sc.exe", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true }),
         };
       } catch (err) {
         return { ok: false, stdout: String(err?.stdout || ""), stderr: String(err?.stderr || "") };
@@ -113,19 +108,31 @@ export function inspectWindowsService({
     const running = /STATE\s*:\s*\d+\s+RUNNING/i.test(q.stdout);
     const qc = run(["qc", name]);
     const startMatch = qc.ok ? qc.stdout.match(/START_TYPE\s*:\s*\d+\s+(\S+)/i) : null;
+    const persistMatch = qc.ok ? qc.stdout.match(/BINARY_PATH_NAME\s*:.*?--persist\s+(?:"([^"]+)"|(\S+))/i) : null;
     return {
       supported: true,
       serviceName: name,
       installed: true,
       running,
       startType: startMatch ? startMatch[1] : null,
+      persistDir: persistMatch ? persistMatch[1] || persistMatch[2] : null,
     };
   }
-  return { supported: true, serviceName: candidates[0], installed: false, running: false, startType: null };
+  return { supported: true, serviceName: candidates[0], installed: false, running: false, startType: null, persistDir: null };
+}
+
+/** サービスを自動起動・稼働中にする管理者コマンド（sc.exe はサービス名しか受け付けない）。 */
+export function serviceAutoStartCommand(serviceName = OFFICIAL_INSTALLER.windowsServiceName) {
+  return `sc.exe config ${serviceName} start= auto; Start-Service ${serviceName}; sc.exe qc ${serviceName}`;
+}
+
+/** unity-accelerator.cfg の変更を読ませる管理者コマンド（サービスは起動時にしか cfg を読まない）。 */
+export function serviceRestartCommand(serviceName = OFFICIAL_INSTALLER.windowsServiceName) {
+  return `Restart-Service ${serviceName}`;
 }
 
 /**
- * 非サービス導入の具体手順（コマンド一覧）を生成する（この関数はホストを変更しない）。
+ * 導入の具体手順（コマンド一覧）を生成する（この関数はホストを変更しない）。
  */
 export function buildInstallPlan(config, opts = {}) {
   const platform = opts.platform || process.platform;
@@ -142,7 +149,7 @@ export function buildInstallPlan(config, opts = {}) {
     },
     {
       step: 2,
-      title: "管理者権限で unattended インストール（TLS 無効・ローカル用ディレクトリ指定）",
+      title: "管理者権限で unattended インストール（TLS 無効・サービスの --persist をこのツールの persist に向ける）",
       // ダッシュボード管理者のパスワードは実行時に乱数で作り、平文をどこにも残さない。
       command:
         `$b = New-Object byte[] 18; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); ` +
@@ -156,25 +163,24 @@ export function buildInstallPlan(config, opts = {}) {
         "管理者 PowerShell で実行する（インストーラのマニフェストが requireAdministrator）。" +
         "unattended では --admin-username / --admin-password が必須（無いと exit 1。理由は %TEMP%\\installbuilder_installer.log に出る）。" +
         "インストーラは GUI 実行形式で & では完了を待たないため Start-Process -Wait で呼ぶ。" +
-        `公式インストーラはサービス "${OFFICIAL_INSTALLER.windowsServiceName}" を自動登録して開始するため、直後の Step 3 で必ず停止＋無効化する。`,
+        `インストーラが登録するサービス "${OFFICIAL_INSTALLER.windowsServiceName}" は止めず、自動起動・稼働中のまま使う。`,
     },
     {
       step: 3,
-      title: "常駐 Windows サービスを停止・無効化（オンデマンド専用にする）",
-      // sc.exe はサービス名しか受け付けない（表示名 "Unity Accelerator" では 1060 で失敗する）。
-      command: `sc.exe stop ${OFFICIAL_INSTALLER.windowsServiceName}; sc.exe config ${OFFICIAL_INSTALLER.windowsServiceName} start= disabled; sc.exe qc ${OFFICIAL_INSTALLER.windowsServiceName}`,
+      title: "Windows サービスを自動起動・稼働中にする（無効化されていた PC 向け。既に AUTO_START / RUNNING なら不要）",
+      command: serviceAutoStartCommand(),
     },
     {
       step: 4,
-      title: "導入済みバイナリと CLI 設定キーを実機確認",
-      command: `& "${installDir}\\unity-accelerator.exe" --version; & "${installDir}\\unity-accelerator.exe" config help`,
+      title: "unity-accelerator.cfg（127.0.0.1:10080 / HTTP 18080 / 上限 50 GiB）と Unity グローバル設定を適用",
+      command:
+        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" config set --binary "${installDir}\\unity-accelerator.exe" --max-gb 50 --evict-gb 40; ` +
+        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply --endpoint "${config.host}:${config.port}"`,
     },
     {
       step: 5,
-      title: "マネージャ設定・unity-accelerator.cfg・Unity グローバル設定を適用",
-      command:
-        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" config set --binary "${installDir}\\unity-accelerator.exe" --max-gb 50 && ` +
-        `node "<plugin>/skills/setup-unity/accelerator/cli.mjs" editor-prefs apply --endpoint "${config.host}:${config.port}"`,
+      title: "cfg を読ませるためにサービスを再起動（管理者。config set が「変更あり」を返したときだけ）",
+      command: serviceRestartCommand(),
     },
   ];
 

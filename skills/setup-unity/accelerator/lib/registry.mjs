@@ -157,6 +157,7 @@ export function createWindowsRegistryBackend({ regPathPs = UNITY_EDITOR_PREFS_RE
       encoding: "utf8",
       env: { ...process.env, UA_REG_PATH: regPathPs, ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     return out.trim();
   }

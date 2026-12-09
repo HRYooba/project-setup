@@ -9,7 +9,6 @@ import {
   DEFAULT_EVICT_RATIO,
   DEFAULT_HOST,
   DEFAULT_HTTP_PORT,
-  DEFAULT_IDLE_TIMEOUT_SEC,
   DEFAULT_MAX_CACHE_BYTES,
   DEFAULT_MIN_FREE_PERCENT,
   DEFAULT_PORT,
@@ -98,7 +97,6 @@ export function defaultManagerConfig(paths, { platform = process.platform } = {}
     maxCacheBytes: DEFAULT_MAX_CACHE_BYTES,
     evictUntilBytes: Math.floor(DEFAULT_MAX_CACHE_BYTES * DEFAULT_EVICT_RATIO),
     minFreePercent: DEFAULT_MIN_FREE_PERCENT,
-    idleTimeoutSec: DEFAULT_IDLE_TIMEOUT_SEC,
     binaryPath: platform === "win32" ? OFFICIAL_INSTALLER.defaultWindowsBinary : "unity-accelerator",
   };
 }
@@ -152,11 +150,6 @@ export function validateManagerConfig(cfg, { allowNonLoopback = false } = {}) {
     throw new Error(`minFreePercent が不正です: ${cfg.minFreePercent}（0〜99）`);
   }
 
-  const idleTimeoutSec = Number(cfg.idleTimeoutSec ?? DEFAULT_IDLE_TIMEOUT_SEC);
-  if (!Number.isFinite(idleTimeoutSec) || idleTimeoutSec < 0) {
-    throw new Error(`idleTimeoutSec が不正です: ${cfg.idleTimeoutSec}（0 以上の秒数。0 でアイドル自動停止を無効化）`);
-  }
-
   const persistDir = resolve(String(cfg.persistDir || "").trim());
   const cacheDir = resolve(String(cfg.cacheDir || "").trim());
   const binaryPath = String(cfg.binaryPath || "").trim();
@@ -187,7 +180,6 @@ export function validateManagerConfig(cfg, { allowNonLoopback = false } = {}) {
       maxCacheBytes,
       evictUntilBytes,
       minFreePercent,
-      idleTimeoutSec,
       binaryPath,
     },
     warnings,
@@ -253,6 +245,8 @@ export function saveManagerAndAcceleratorConfig(homeDir, patch = {}, options = {
     existingAccCfg = readJsonStrict(cfgPath) || {};
   }
   const nextAccCfg = buildAcceleratorCfg(config, existingAccCfg);
+  // サービスは起動時にしか cfg を読まないので、変わったときだけ再起動を案内する。
+  const acceleratorConfigChanged = JSON.stringify(existingAccCfg) !== JSON.stringify(nextAccCfg);
 
   if (!dryRun) {
     mkdirSync(config.persistDir, { recursive: true });
@@ -268,6 +262,7 @@ export function saveManagerAndAcceleratorConfig(homeDir, patch = {}, options = {
     acceleratorConfigPath: cfgPath,
     config,
     acceleratorConfig: nextAccCfg,
+    acceleratorConfigChanged,
     warnings,
   };
 }
