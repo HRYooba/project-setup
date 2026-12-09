@@ -221,6 +221,13 @@ test("cache clear: 待ち受け中は拒否し、止まっていれば中身だ�
   } finally {
     await stub.stop();
   }
+  // cfg の変更が未反映でサービスが別ポートを開いている状態: 期待ポートは閉じていてもサービス稼働中なら消さない
+  const serviceOnly = await runCli(["cache", "clear", "--json"], { home, service: "running" });
+  assert.equal(serviceOnly.code, 2);
+  assert.equal(serviceOnly.json.blocked, true);
+  assert.match(serviceOnly.json.reason, /サービス "UnityAccelerator"/);
+  assert.ok(existsSync(join(cacheDir, "sub", "a.bin")), "サービス稼働中に消した");
+
   const dry = await runCli(["cache", "clear", "--dry-run", "--json"], { home, service: "auto-stopped" });
   assert.equal(dry.code, 0, dry.stderr);
   assert.equal(dry.json.cleared, false);

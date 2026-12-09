@@ -305,7 +305,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       return 0;
     }
     if (sub === "clear") {
-      const res = await clearCache(config, { dryRun: Boolean(opts.dryRun) });
+      const res = await clearCache(config, { dryRun: Boolean(opts.dryRun), service: inspectWindowsService() });
       emit(res, opts, (d) =>
         d.blocked
           ? `中止: ${d.reason}`

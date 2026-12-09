@@ -114,18 +114,21 @@ export async function getCacheStatus(config, deps = {}) {
 }
 
 /**
- * キャッシュディレクトリを空にする。Accelerator が待ち受けている間は拒否する
- * （bbolt と書き込み途中のアーティファクトを壊さないため）。--force でも稼働中は消さない。
+ * キャッシュディレクトリを空にする。サービスが稼働中か、期待エンドポイントが待ち受けている間は拒否する
+ * （bbolt と書き込み途中のアーティファクトを壊さないため）。
+ * サービスは cfg 変更の未反映で別ポートを開いていることがあるので、ポートだけでなくサービス状態も見る。
  */
-export async function clearCache(config, { dryRun = false, deps = {} } = {}) {
+export async function clearCache(config, { dryRun = false, service = null, deps = {} } = {}) {
   const server = await getServerStatus(config, deps);
-  if (server.running) {
+  const serviceRunning = Boolean(service?.supported && service.running);
+  if (server.running || serviceRunning) {
+    const where = serviceRunning ? `サービス "${service.serviceName}" として` : `${server.endpoint} で`;
     return {
       cleared: false,
       blocked: true,
       dryRun,
       reason:
-        `Unity Accelerator が ${server.endpoint} で稼働中のためキャッシュ削除を中止しました。` +
+        `Unity Accelerator が${where}稼働中のためキャッシュ削除を中止しました。` +
         `管理者 PowerShell で Stop-Service ${OFFICIAL_INSTALLER.windowsServiceName} を実行してから再度実行し、` +
         `終わったら Start-Service ${OFFICIAL_INSTALLER.windowsServiceName} で戻してください。`,
     };

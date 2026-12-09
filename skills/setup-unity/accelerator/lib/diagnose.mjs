@@ -12,7 +12,7 @@
 //
 // 依存なし（Node 標準のみ）。
 
-import { resolve } from "node:path";
+import { win32 } from "node:path";
 import { formatBytes } from "./config.mjs";
 import { serviceAutoStartCommand, serviceRestartCommand } from "./installer.mjs";
 
@@ -35,9 +35,10 @@ export function isAutoStartService(startType) {
   return /^AUTO_START/i.test(String(startType ?? "").trim());
 }
 
-function samePath(a, b) {
+// サービスの --persist は常に Windows パスなので、実行ホストに依らず Windows の規則で比べる。
+function sameWindowsPath(a, b) {
   if (!a || !b) return false;
-  return resolve(a).toLowerCase() === resolve(b).toLowerCase();
+  return win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase();
 }
 
 /**
@@ -77,7 +78,7 @@ export function diagnoseSetupState({
   const binaryInstalled = Boolean(binary?.found);
   const serviceAutoRunning = !serviceSupported || (serviceRunning && isAutoStartService(service.startType));
   // サービスが別の --persist を読んでいると、このツールが書く cfg は効かない。読めない（null）ときは判定しない。
-  const servicePersistMatches = !serviceInstalled || !service.persistDir || samePath(service.persistDir, config.persistDir);
+  const servicePersistMatches = !serviceInstalled || !service.persistDir || sameWindowsPath(service.persistDir, config.persistDir);
   const managerConfigured = Boolean(managerConfigExists);
   const acceleratorCfgSynced =
     Boolean(acceleratorConfig) &&
@@ -110,7 +111,7 @@ export function diagnoseSetupState({
       code: "service",
       detail: `Windows サービス "${service.serviceName}" が未登録です（install plan の公式インストーラで登録）`,
     });
-  } else if (!serviceAutoRunning) {
+  } else if (serviceInstalled && !serviceAutoRunning) {
     missing.push({
       code: "service-not-running",
       detail:

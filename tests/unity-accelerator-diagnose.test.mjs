@@ -210,7 +210,10 @@ test("分岐 4 (not-installed): 未導入かつ競合なしなら全体導入フ
   assert.equal(res.action, SETUP_ACTION.INSTALL_ALL);
   assert.ok(res.missing.some((m) => m.code === "binary"));
   assert.ok(res.missing.some((m) => m.code === "editor-prefs"));
-  assert.ok(!res.missing.some((m) => m.code === "service"), "バイナリが無い間はサービス未登録を別に数えない");
+  assert.ok(
+    !res.missing.some((m) => m.code === "service" || m.code === "service-not-running"),
+    "バイナリが無い間はサービス未登録を別に数えない"
+  );
 });
 
 test("サービス API の無い OS ではサービスを判定に使わない", () => {

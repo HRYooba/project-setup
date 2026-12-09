@@ -282,7 +282,7 @@ apply.mjs の出力（配置ファイル一覧・モード）をそのまま伝�
   無ければ `unity test` が自分で Editor を起こす
 - **PC ローカル Unity Accelerator（Step 2.8）の結果**を伝える:
   - `configured` → 導入・設定済み（`127.0.0.1:10080`・Windows サービス常駐・上限 50 GiB）でスキップした旨を 1 行で報告
-  - `external-conflict` → 検出した既存環境（共有サーバ IP や別運用の Windows サービス）を添えて上書きせずスキップした旨と、変更したい場合は `--force` が必要な旨を報告
+  - `external-conflict` → 検出した既存環境（共有サーバ IP や期待ポートを占有する管理外プロセス）を添えて上書きせずスキップした旨と、変更したい場合は `--force` が必要な旨を報告
   - `partial` / `not-installed` → 適用した項目（または未実施の管理者手順）と、Accelerator 停止中も通常通りローカル取り込みへフォールバックする旨を報告。`editor-prefs apply` が環境変数を新たに入れた回（出力の `importResultCaching.changed`）は、起動済みの Unity Hub・ターミナルを再起動するまで、そこから起こす Editor では取り込み結果が共有されない旨も伝える
   - `not-installed` で導入を見送った → 見送った旨と、後から入れるなら `/setup-unity` を再実行すればこの確認がもう一度出る旨を報告
 - coding-standards / architecture / class-catalog の先頭にある `<!-- agents-md: include -->` は、
