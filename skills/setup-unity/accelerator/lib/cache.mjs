@@ -1,14 +1,12 @@
-// キャッシュ容量の検査・Prometheus メトリクス取得・安全なキャッシュクリア。
+// キャッシュ容量の検査・Prometheus メトリクス取得・サービス停止中だけ許すキャッシュクリア。
 //
 // 依存なし（Node 標準のみ）。
 
 import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
-import http from "node:http";
 import { join } from "node:path";
-import { LARGE_ARTIFACT_REFERENCE_BYTES } from "./constants.mjs";
+import { LARGE_ARTIFACT_REFERENCE_BYTES, OFFICIAL_INSTALLER } from "./constants.mjs";
 import { formatBytes } from "./config.mjs";
-import { evaluateStopSafety } from "./leases.mjs";
-import { getServerStatus } from "./process.mjs";
+import { getServerStatus, httpGet } from "./server.mjs";
 
 /**
  * ディレクトリ配下のディスク使用量を集計する（symlink は辿らない）。
@@ -56,46 +54,28 @@ export function inspectDirectoryUsage(dir) {
   return { exists: true, totalBytes, fileCount, dirCount, largestFile };
 }
 
-/** 稼働中 Accelerator から Prometheus /metrics の主要カウンタを軽量パースする。 */
-export function fetchPrometheusSummary(host, httpPort, timeoutMs = 1000) {
-  return new Promise((resolve) => {
-    const req = http.get({ host, port: httpPort, path: "/metrics", timeout: timeoutMs }, (res) => {
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        res.resume();
-        resolve(null);
-        return;
-      }
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => {
-        if (body.length < 512_000) body += chunk;
-      });
-      res.on("end", () => {
-        const metrics = {};
-        for (const line of body.split(/\r?\n/)) {
-          if (!line || line.startsWith("#")) continue;
-          const m = line.match(/^([a-zA-Z0-9_:]+)(?:\{[^}]*\})?\s+([0-9eE.+-]+)$/);
-          if (!m) continue;
-          const [, key, val] = m;
-          if (/cache|artifact|evict|bytes|hit|miss/i.test(key)) {
-            const num = Number(val);
-            if (Number.isFinite(num)) {
-              metrics[key] = (metrics[key] || 0) + num;
-            }
-          }
-        }
-        resolve(metrics);
-      });
-    });
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on("error", () => resolve(null));
-  });
+/** Prometheus テキストからキャッシュ関連カウンタを拾う。 */
+export function parsePrometheusSummary(text) {
+  const metrics = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    if (!line || line.startsWith("#")) continue;
+    const m = line.match(/^([a-zA-Z0-9_:]+)(?:\{[^}]*\})?\s+([0-9eE.+-]+)$/);
+    if (!m) continue;
+    const [, key, val] = m;
+    if (!/cache|artifact|evict|bytes|hit|miss/i.test(key)) continue;
+    const num = Number(val);
+    if (Number.isFinite(num)) metrics[key] = (metrics[key] || 0) + num;
+  }
+  return metrics;
 }
 
-export async function getCacheStatus(paths, config, deps = {}) {
+/** 稼働中 Accelerator の /metrics を取得して要約する（取れなければ null）。 */
+export async function fetchPrometheusSummary(host, httpPort, timeoutMs = 1000) {
+  const res = await httpGet(host, httpPort, "/metrics", { timeoutMs });
+  return res?.ok ? parsePrometheusSummary(res.body) : null;
+}
+
+export async function getCacheStatus(config, deps = {}) {
   const usage = inspectDirectoryUsage(config.cacheDir);
   const persistUsage = inspectDirectoryUsage(config.persistDir);
   const maxBytes = config.maxCacheBytes;
@@ -104,7 +84,7 @@ export async function getCacheStatus(paths, config, deps = {}) {
   const remainingBytes = Math.max(0, maxBytes - usage.totalBytes);
   const headroomBytes = Math.max(0, maxBytes - evictUntilBytes);
 
-  const server = await getServerStatus(paths, config, deps);
+  const server = await getServerStatus(config, deps);
   const fetchMetrics = deps.fetchMetrics || fetchPrometheusSummary;
   const metrics = server.running ? await fetchMetrics(config.host, config.httpPort) : null;
 
@@ -128,51 +108,39 @@ export async function getCacheStatus(paths, config, deps = {}) {
     evictionHeadroomBytes: headroomBytes,
     evictionHeadroomFormatted: formatBytes(headroomBytes),
     headroomFits417GbArtifact: headroomBytes >= LARGE_ARTIFACT_REFERENCE_BYTES,
+    serverRunning: server.running,
     metrics,
   };
 }
 
 /**
- * キャッシュディレクトリを安全に清掃する。
- * Accelerator 稼働中・有効リース残存・Unity 稼働中は既定で拒否する（bbolt や転送破損の防止）。
+ * キャッシュディレクトリを空にする。Accelerator が待ち受けている間は拒否する
+ * （bbolt と書き込み途中のアーティファクトを壊さないため）。--force でも稼働中は消さない。
  */
-export async function cleanCache(paths, config, { dryRun = false, force = false, deps = {} } = {}) {
-  const server = await getServerStatus(paths, config, deps);
-  const safety = evaluateStopSafety(paths, {
-    ignoreUnity: false,
-    force,
-    reap: true,
-    now: deps.now,
-    isPidAlive: deps.isPidAlive,
-    listUnityProcesses: deps.listUnityProcesses,
-  });
-
-  if (!force && server.running) {
+export async function clearCache(config, { dryRun = false, deps = {} } = {}) {
+  const server = await getServerStatus(config, deps);
+  if (server.running) {
     return {
-      cleaned: false,
+      cleared: false,
       blocked: true,
       dryRun,
-      reason: "Unity Accelerator が稼働中のためキャッシュ削除を中止しました。先に停止してください。",
-    };
-  }
-  if (!safety.allowed) {
-    return {
-      cleaned: false,
-      blocked: true,
-      dryRun,
-      reason: safety.reason,
+      reason:
+        `Unity Accelerator が ${server.endpoint} で稼働中のためキャッシュ削除を中止しました。` +
+        `管理者 PowerShell で Stop-Service ${OFFICIAL_INSTALLER.windowsServiceName} を実行してから再度実行し、` +
+        `終わったら Start-Service ${OFFICIAL_INSTALLER.windowsServiceName} で戻してください。`,
     };
   }
 
   const before = inspectDirectoryUsage(config.cacheDir);
   if (!before.exists) {
     return {
-      cleaned: false,
+      cleared: false,
       blocked: false,
       dryRun,
       cacheDir: config.cacheDir,
       reclaimedBytes: 0,
       reclaimedFormatted: "0 B",
+      removedFileCount: 0,
       message: "キャッシュディレクトリは存在しません。",
     };
   }
@@ -184,7 +152,7 @@ export async function cleanCache(paths, config, { dryRun = false, force = false,
   }
 
   return {
-    cleaned: !dryRun,
+    cleared: !dryRun,
     blocked: false,
     dryRun,
     cacheDir: config.cacheDir,

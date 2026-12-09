@@ -1,28 +1,22 @@
 // Unity Accelerator ローカル運用 CLI エントリポイント。
 //
+// 常駐は公式 Windows サービス "UnityAccelerator"（自動起動）に任せ、この CLI は診断と設定だけを担う。
+//
 // 使い方:
 //   node cli.mjs status [--home <dir>] [--json]
 //   node cli.mjs config show [--home <dir>] [--json]
 //   node cli.mjs config set [--cache-dir <dir>] [--persist-dir <dir>] [--max-gb <n> | --max-size <str>]
 //                           [--evict-gb <n> | --evict-size <str>] [--min-free-percent <n>]
 //                           [--host <ip>] [--port <n>] [--http-port <n>] [--binary <path>]
-//                           [--idle-timeout-sec <n>] [--allow-non-loopback] [--dry-run] [--home <dir>] [--json]
-//                           （設定と併せて固定パスのラッパー <home>/bin/unity-accel(.cmd) と CLI の複製 <home>/app/ を配置する）
-//   node cli.mjs acquire --id <leaseId> [--pid <n>] [--owner <name>] [--project <path>]
-//                        [--ttl-min <n>] [--idle-timeout-sec <n>] [--no-start] [--home <dir>] [--json]
-//                        （--pid 省略時は PID を持たない TTL だけのリース。既定 TTL は 15 分）
-//   node cli.mjs release --id <leaseId> [--ignore-unity] [--no-stop] [--force] [--home <dir>] [--json]
-//   node cli.mjs start [--idle-timeout-sec <n>] [--home <dir>] [--json]
-//   node cli.mjs stop [--ignore-unity] [--force] [--home <dir>] [--json]
-//   node cli.mjs leases list [--no-reap] [--home <dir>] [--json]
+//                           [--allow-non-loopback] [--dry-run] [--home <dir>] [--json]
+//                           （サービスは cfg を起動時にしか読まないため、cfg が変わったら再起動の案内を出す）
 //   node cli.mjs cache status [--home <dir>] [--json]
-//   node cli.mjs cache clean [--dry-run] [--force] [--home <dir>] [--json]
+//   node cli.mjs cache clear [--dry-run] [--home <dir>] [--json]   （サービス停止中のみ）
 //   node cli.mjs editor-prefs status [--json]
 //   node cli.mjs editor-prefs apply [--endpoint <host:port>] [--dry-run] [--force] [--home <dir>] [--json]
 //   node cli.mjs editor-prefs disable [--clear-endpoint] [--dry-run] [--json]
 //                        （Unity グローバル Cache Server 設定と、取り込み結果キャッシュ上書きのユーザー環境変数を対で扱う）
 //   node cli.mjs install plan [--install-dir <dir>] [--home <dir>] [--json]
-//   node cli.mjs _watchdog [--idle-timeout-sec <n>] [--home <dir>]   （内部用。acquire / start が切り離して起こす）
 //
 // 依存なし（Node 標準のみ）。
 
@@ -44,25 +38,21 @@ import {
   readGlobalCacheServerSettings,
   resolveRegistryBackend,
 } from "./lib/registry.mjs";
-import { defaultListUnityProcesses, listLeases } from "./lib/leases.mjs";
+import { getServerStatus } from "./lib/server.mjs";
+import { clearCache, getCacheStatus } from "./lib/cache.mjs";
+import { diagnoseSetupState } from "./lib/diagnose.mjs";
 import {
-  acquireAndStart,
-  getServerStatus,
-  releaseAndMaybeStop,
-  startServer,
-  stopServer,
-} from "./lib/process.mjs";
-import { cleanCache, getCacheStatus } from "./lib/cache.mjs";
-import { diagnoseSetupState, isExternalWindowsService } from "./lib/diagnose.mjs";
-import { buildInstallPlan, detectInstalledBinary, inspectWindowsService } from "./lib/installer.mjs";
+  buildInstallPlan,
+  detectInstalledBinary,
+  inspectWindowsService,
+  serviceRestartCommand,
+} from "./lib/installer.mjs";
 import {
   applyImportResultCaching,
   clearImportResultCaching,
   readImportResultCaching,
   resolveUserEnvBackend,
 } from "./lib/user-env.mjs";
-import { inspectWrapper, installWrapper } from "./lib/wrapper.mjs";
-import { ensureWatchdog, runWatchdog } from "./lib/watchdog.mjs";
 /* global process, console */
 
 const VALUE_OPTIONS = new Set([
@@ -78,29 +68,11 @@ const VALUE_OPTIONS = new Set([
   "--port",
   "--http-port",
   "--binary",
-  "--id",
-  "--pid",
-  "--owner",
-  "--project",
-  "--ttl-min",
   "--endpoint",
   "--install-dir",
-  "--idle-timeout-sec",
 ]);
 
-const BOOL_OPTIONS = new Set([
-  "--json",
-  "--dry-run",
-  "--force",
-  "--ignore-unity",
-  "--no-start",
-  "--no-stop",
-  "--no-reap",
-  "--clear-endpoint",
-  "--allow-non-loopback",
-  "--help",
-  "-h",
-]);
+const BOOL_OPTIONS = new Set(["--json", "--dry-run", "--force", "--clear-endpoint", "--allow-non-loopback", "--help", "-h"]);
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -139,19 +111,14 @@ function camelKey(flag) {
 
 function usageText() {
   return [
-    "Unity Accelerator ローカル・オンデマンド管理 CLI",
+    "Unity Accelerator ローカル管理 CLI（常駐は公式 Windows サービス UnityAccelerator）",
     "",
     "サブコマンド:",
-    "  status                          全体状態（導入・稼働・リース・Unity・レジストリ・キャッシュ）",
-    "  config show | set               マネージャ設定と unity-accelerator.cfg の確認・更新（set は固定パスのラッパーも配置）",
-    "  acquire --id <id>               リース取得＋必要時オンデマンド起動（複数セッション安全）",
-    "  release --id <id>               リース解放＋他利用無し時のみ停止",
-    "  start | stop                    直接起動・安全条件付き停止",
-    "  （acquire / start で起動するとアイドル自動停止ウォッチドッグも起こす。既定 900 秒、0 で無効）",
-    "  leases list [--no-reap]         有効リース確認（既定で陳腐化リースを自動回収）",
-    "  cache status | clean            キャッシュ容量確認・安全クリア",
+    "  status                          全体状態（導入・サービス・待ち受け・レジストリ・キャッシュ）と 4 分岐診断",
+    "  config show | set               マネージャ設定と unity-accelerator.cfg の確認・更新",
+    "  cache status | clear            キャッシュ容量確認・全削除（clear はサービス停止中のみ）",
     "  editor-prefs status|apply|disable  Unity グローバル Cache Server 設定と取り込み結果キャッシュ上書き（ユーザー環境変数）の確認・適用・解除",
-    "  install plan                    公式インストーラ＋非サービス化手順の生成（読み取り専用）",
+    "  install plan                    公式インストーラ導入とサービス自動起動の手順生成（読み取り専用）",
     "",
     "共通オプション: --home <dir>  --json  --dry-run",
   ].join("\n");
@@ -162,12 +129,29 @@ function formatImportResultCaching(s) {
   return `${s.name}=${s.value ?? "(未設定)"}${s.enabled ? "" : "（未反映）"} [${s.location}]`;
 }
 
+function formatService(service) {
+  if (!service.supported) return null;
+  return service.installed
+    ? `登録あり (running=${service.running}, start=${service.startType}${service.persistDir ? `, persist=${service.persistDir}` : ""})`
+    : "未登録";
+}
+
+function formatServer(server) {
+  const health = server.health ? `, agent-health=${server.health.statusCode}` : "";
+  return `${server.running ? "待ち受け中" : "応答なし"} (${server.endpoint}${health})`;
+}
+
 function emit(data, opts, renderText) {
   if (opts.json) {
     console.log(JSON.stringify(data, null, 2));
   } else {
     console.log(renderText(data));
   }
+}
+
+function readAcceleratorConfig(config) {
+  const cfgPath = acceleratorCfgPath(config);
+  return existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -183,18 +167,13 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "status") {
     const { paths, config, warnings, exists: managerConfigExists } = loadManagerConfig(homeDir);
-    const cfgPath = acceleratorCfgPath(config);
-    const acceleratorConfig = existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
+    const acceleratorConfig = readAcceleratorConfig(config);
     const binary = detectInstalledBinary(config.binaryPath);
     const service = inspectWindowsService();
-    const server = await getServerStatus(paths, config);
-    const leases = await listLeases(paths, { reap: true });
-    const unityProcesses = defaultListUnityProcesses();
-    const backend = resolveRegistryBackend();
-    const editorPrefs = readGlobalCacheServerSettings(backend);
+    const server = await getServerStatus(config);
+    const editorPrefs = readGlobalCacheServerSettings(resolveRegistryBackend());
     const importResultCaching = readImportResultCaching(resolveUserEnvBackend());
-    const cache = await getCacheStatus(paths, config);
-    const wrapper = inspectWrapper(paths);
+    const cache = await getCacheStatus(config);
     const diagnosis = diagnoseSetupState({
       config,
       managerConfigExists,
@@ -204,7 +183,6 @@ export async function runCli(argv = process.argv.slice(2)) {
       server,
       editorPrefs,
       importResultCaching,
-      wrapper,
     });
     const payload = {
       paths: { home: paths.home },
@@ -212,10 +190,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       warnings,
       binary,
       service,
-      wrapper,
       server,
-      leases,
-      unityProcesses,
       editorPrefs,
       importResultCaching,
       cache,
@@ -228,13 +203,8 @@ export async function runCli(argv = process.argv.slice(2)) {
         ...d.diagnosis.missing.map((m) => `  [不足] ${m.detail}`),
         `ホーム: ${d.paths.home}`,
         `バイナリ: ${d.binary.found ? `導入済み (${d.binary.path})` : `未導入 (${d.binary.path})`}`,
-        d.service.supported
-          ? `Windows サービス (${d.service.serviceName}): ${d.service.installed ? `登録あり (running=${d.service.running}, start=${d.service.startType})` : "未登録"}`
-          : null,
-        `ラッパー: ${d.wrapper.installed ? (d.wrapper.current ? "配置済み" : "要更新") : "未配置"} (${d.wrapper.cmdPath})`,
-        `サーバー: ${d.server.status} (${d.server.endpoint}${d.server.pid ? `, PID=${d.server.pid}` : ""})`,
-        `有効リース: ${d.leases.activeLeases.length} 件（回収: ${d.leases.reaped.length} 件）`,
-        `稼働中 Unity: ${d.unityProcesses.length} 件`,
+        d.service.supported ? `Windows サービス (${d.service.serviceName}): ${formatService(d.service)}` : null,
+        `サーバー: ${formatServer(d.server)}`,
         `Unity グローバル設定: ${d.editorPrefs.supported ? `${d.editorPrefs.modeLabel} / ${d.editorPrefs.endpoint ?? "(未設定)"}` : d.editorPrefs.reason}`,
         `取り込み結果キャッシュ上書き: ${formatImportResultCaching(d.importResultCaching)}`,
         `キャッシュ: ${d.cache.usedFormatted} / ${d.cache.maxFormatted} (${d.cache.usagePercent}%) [${d.cache.cacheDir}]`,
@@ -248,12 +218,11 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (cmd === "config") {
     if (sub === "show" || !sub) {
       const { paths, config, warnings, exists } = loadManagerConfig(homeDir);
-      const cfgPath = acceleratorCfgPath(config);
-      const accCfg = existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
+      const accCfg = readAcceleratorConfig(config);
       const payload = {
         managerConfigPath: paths.managerConfigPath,
         managerConfigExists: exists,
-        acceleratorConfigPath: cfgPath,
+        acceleratorConfigPath: acceleratorCfgPath(config),
         acceleratorConfigExists: accCfg !== null,
         config,
         acceleratorConfig: accCfg,
@@ -274,22 +243,6 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     if (sub === "set") {
-      const service = inspectWindowsService();
-      if (isExternalWindowsService(service) && !opts.force) {
-        const blocked = {
-          blocked: true,
-          conflict: true,
-          dryRun: Boolean(opts.dryRun),
-          service,
-          reason:
-            `Windows サービス "${service.serviceName}" が別運用中` +
-            `（running=${service.running}, startType=${service.startType}）のため設定を書き換えません` +
-            "（上書きする場合は --force を指定してください）。",
-        };
-        emit(blocked, opts, (d) => `警告（スキップ）: ${d.reason}`);
-        return 2;
-      }
-
       const patch = {};
       if (opts.cacheDir !== undefined) patch.cacheDir = opts.cacheDir;
       if (opts.persistDir !== undefined) patch.persistDir = opts.persistDir;
@@ -302,24 +255,31 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (opts.maxSize !== undefined) patch.maxCacheBytes = parseByteSize(opts.maxSize);
       if (opts.evictGb !== undefined) patch.evictUntilBytes = Math.floor(Number(opts.evictGb) * GIB);
       if (opts.evictSize !== undefined) patch.evictUntilBytes = parseByteSize(opts.evictSize);
-      if (opts.idleTimeoutSec !== undefined) patch.idleTimeoutSec = Number(opts.idleTimeoutSec);
 
       const saved = saveManagerAndAcceleratorConfig(homeDir, patch, {
         dryRun: Boolean(opts.dryRun),
         allowNonLoopback: Boolean(opts.allowNonLoopback),
       });
-      const wrapper = installWrapper(saved.paths, { dryRun: Boolean(opts.dryRun) });
-      const res = { ...saved, wrapper };
+      const service = inspectWindowsService();
+      // サービスは cfg を起動時にしか読まない。
+      const restartRequired = Boolean(saved.acceleratorConfigChanged && service.supported && service.running);
+      const res = {
+        ...saved,
+        service,
+        restartRequired,
+        restartCommand: restartRequired ? serviceRestartCommand(service.serviceName) : null,
+      };
       emit(res, opts, (d) =>
         [
           d.dryRun ? "[dry-run] 設定は書き込んでいません。" : "設定を更新しました。",
           `manager.json: ${d.managerConfigPath}`,
-          `unity-accelerator.cfg: ${d.acceleratorConfigPath}`,
+          `unity-accelerator.cfg: ${d.acceleratorConfigPath} (${d.acceleratorConfigChanged ? "変更あり" : "変更なし"})`,
           `エンドポイント: ${d.config.host}:${d.config.port} (HTTP: ${d.config.httpPort})`,
           `キャッシュ先: ${d.config.cacheDir}`,
           `上限 / 退避目標: ${formatBytes(d.config.maxCacheBytes)} / ${formatBytes(d.config.evictUntilBytes)}`,
-          `アイドル自動停止: ${d.config.idleTimeoutSec > 0 ? `${d.config.idleTimeoutSec} 秒` : "無効"}`,
-          `ラッパー: ${d.wrapper.action} (${d.wrapper.cmdPath} / ${d.wrapper.shPath})`,
+          ...(d.restartRequired
+            ? [`サービスへ反映するには管理者 PowerShell で ${d.restartCommand} を実行してください。`]
+            : []),
           ...(d.warnings.length ? ["警告:", ...d.warnings.map((w) => `  - ${w}`)] : []),
         ].join("\n")
       );
@@ -329,119 +289,33 @@ export async function runCli(argv = process.argv.slice(2)) {
     throw new Error(`不明な config サブコマンドです: ${sub}（使用可能: show / set）`);
   }
 
-  if (cmd === "acquire") {
-    if (!opts.id) throw new Error("acquire には --id <leaseId> が必須です。");
-    const { paths, config } = loadManagerConfig(homeDir);
-    const ttlMs = opts.ttlMin !== undefined ? Number(opts.ttlMin) * 60_000 : undefined;
-    // CLI プロセスは acquire の直後に終わるので、既定では自分の PID を記録しない（TTL だけのリース）。
-    const pid = opts.pid !== undefined ? Number(opts.pid) : null;
-    const acquired = await acquireAndStart(
-      paths,
-      config,
-      { leaseId: opts.id, pid, owner: opts.owner || "cli", projectPath: opts.project || null, ttlMs },
-      { noStart: Boolean(opts.noStart) }
-    );
-    const res = { ...acquired, watchdog: watchdogFor(acquired.server, paths, config, opts) };
-    emit(res, opts, (d) =>
-      [
-        `リース取得: ${d.lease.lease.leaseId} (PID=${d.lease.lease.pid ?? "なし（TTL のみ）"}, 期限 ${d.lease.lease.expiresAt}, 有効リース計 ${d.lease.activeLeases.length} 件, 回収 ${d.lease.reaped.length} 件)`,
-        `サーバー: ${d.server.action}${d.server.endpoint ? ` (${d.server.endpoint}, PID=${d.server.pid ?? "external"})` : ""}`,
-        `ウォッチドッグ: ${d.watchdog.action}${d.watchdog.pid ? ` (PID=${d.watchdog.pid})` : ""}`,
-      ].join("\n")
-    );
-    return 0;
-  }
-
-  if (cmd === "release") {
-    if (!opts.id) throw new Error("release には --id <leaseId> が必須です。");
-    const { paths, config } = loadManagerConfig(homeDir);
-    const res = await releaseAndMaybeStop(
-      paths,
-      config,
-      { leaseId: opts.id },
-      {
-        noStop: Boolean(opts.noStop),
-        ignoreUnity: Boolean(opts.ignoreUnity),
-        force: Boolean(opts.force),
-      }
-    );
-    emit(res, opts, (d) =>
-      [
-        `リース解放: ${d.lease.leaseId} (${d.lease.released ? "解放済み" : "該当なし"}, 残存リース ${d.lease.activeLeases.length} 件, 回収 ${d.lease.reaped.length} 件)`,
-        `サーバー: ${d.server.action}${d.server.reason ? ` — ${d.server.reason}` : ""}`,
-      ].join("\n")
-    );
-    return 0;
-  }
-
-  if (cmd === "start") {
-    const { paths, config } = loadManagerConfig(homeDir);
-    const server = await startServer(paths, config);
-    const res = { ...server, watchdog: watchdogFor(server, paths, config, opts) };
-    emit(res, opts, (d) =>
-      [
-        `サーバー: ${d.action} (${d.endpoint}${d.pid ? `, PID=${d.pid}` : ""})`,
-        `ウォッチドッグ: ${d.watchdog.action}${d.watchdog.pid ? ` (PID=${d.watchdog.pid})` : ""}`,
-      ].join("\n")
-    );
-    return 0;
-  }
-
-  if (cmd === "_watchdog") {
-    const { paths, config } = loadManagerConfig(homeDir);
-    const res = await runWatchdog(paths, config, { idleTimeoutSec: idleTimeoutSecFrom(opts, config) });
-    console.log(`[${new Date().toISOString()}] watchdog(pid=${process.pid}) 終了: ${JSON.stringify(res)}`);
-    return 0;
-  }
-
-  if (cmd === "stop") {
-    const { paths, config } = loadManagerConfig(homeDir);
-    const res = await stopServer(paths, config, {
-      ignoreUnity: Boolean(opts.ignoreUnity),
-      force: Boolean(opts.force),
-    });
-    emit(res, opts, (d) => `サーバー: ${d.action}${d.reason ? ` — ${d.reason}` : ""}`);
-    return res.blocked ? 2 : 0;
-  }
-
-  if (cmd === "leases") {
-    if (sub !== "list" && sub) throw new Error(`不明な leases サブコマンドです: ${sub}`);
-    const { paths } = loadManagerConfig(homeDir);
-    const res = await listLeases(paths, { reap: !opts.noReap });
-    emit(res, opts, (d) =>
-      [
-        `有効リース: ${d.activeLeases.length} 件`,
-        ...d.activeLeases.map((l) => `  - ${l.leaseId} (pid=${l.pid}, owner=${l.owner}, expires=${l.expiresAt})`),
-        ...(d.reaped.length ? [`回収した陳腐化リース: ${d.reaped.length} 件`] : []),
-      ].join("\n")
-    );
-    return 0;
-  }
-
   if (cmd === "cache") {
-    const { paths, config } = loadManagerConfig(homeDir);
+    const { config } = loadManagerConfig(homeDir);
     if (sub === "status" || !sub) {
-      const res = await getCacheStatus(paths, config);
+      const res = await getCacheStatus(config);
       emit(res, opts, (d) =>
         [
           `キャッシュ先: ${d.cacheDir} (${d.exists ? "存在" : "未作成"})`,
           `使用量: ${d.usedFormatted} / ${d.maxFormatted} (${d.usagePercent}%, 残り ${d.remainingFormatted})`,
           `ファイル数: ${d.fileCount}${d.largestFile ? ` (最大: ${d.largestFile.formatted})` : ""}`,
           `退避目標: ${d.evictUntilFormatted}（ヘッドルーム ${d.evictionHeadroomFormatted} / 4.17 GiB 単一アーティファクト許容: ${d.headroomFits417GbArtifact ? "OK" : "不足注意"}）`,
+          `サーバー: ${d.serverRunning ? "待ち受け中" : "応答なし"}`,
         ].join("\n")
       );
       return 0;
     }
-    if (sub === "clean") {
-      const res = await cleanCache(paths, config, { dryRun: Boolean(opts.dryRun), force: Boolean(opts.force) });
+    if (sub === "clear") {
+      const res = await clearCache(config, { dryRun: Boolean(opts.dryRun) });
       emit(res, opts, (d) =>
         d.blocked
           ? `中止: ${d.reason}`
-          : `${d.dryRun ? "[dry-run] " : ""}キャッシュ清掃: ${d.reclaimedFormatted} (${d.removedFileCount ?? 0} ファイル)`
+          : d.message
+            ? d.message
+            : `${d.dryRun ? "[dry-run] " : ""}キャッシュ削除: ${d.reclaimedFormatted} (${d.removedFileCount ?? 0} ファイル)`
       );
       return res.blocked ? 2 : 0;
     }
-    throw new Error(`不明な cache サブコマンドです: ${sub}（使用可能: status / clean）`);
+    throw new Error(`不明な cache サブコマンドです: ${sub}（使用可能: status / clear）`);
   }
 
   if (cmd === "editor-prefs") {
@@ -532,23 +406,17 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "install") {
     if (sub !== "plan" && sub) throw new Error(`不明な install サブコマンドです: ${sub}（使用可能: plan）`);
-    const { paths, config, exists: managerConfigExists } = loadManagerConfig(homeDir);
-    const cfgPath = acceleratorCfgPath(config);
-    const acceleratorConfig = existsSync(cfgPath) ? readJsonStrict(cfgPath) : null;
+    const { config, exists: managerConfigExists } = loadManagerConfig(homeDir);
     const plan = buildInstallPlan(config, { installDir: opts.installDir });
-    const server = await getServerStatus(paths, config);
-    const editorPrefs = readGlobalCacheServerSettings(resolveRegistryBackend());
-    const importResultCaching = readImportResultCaching(resolveUserEnvBackend());
     const diagnosis = diagnoseSetupState({
       config,
       managerConfigExists,
-      acceleratorConfig,
+      acceleratorConfig: readAcceleratorConfig(config),
       binary: plan.binary,
       service: plan.service,
-      server,
-      editorPrefs,
-      importResultCaching,
-      wrapper: inspectWrapper(paths),
+      server: await getServerStatus(config),
+      editorPrefs: readGlobalCacheServerSettings(resolveRegistryBackend()),
+      importResultCaching: readImportResultCaching(resolveUserEnvBackend()),
     });
     const res = { ...plan, diagnosis };
     emit(res, opts, (d) =>
@@ -557,11 +425,9 @@ export async function runCli(argv = process.argv.slice(2)) {
         ...d.diagnosis.conflicts.map((c) => `  [競合] ${c.detail}`),
         `公式インストーラ: ${d.installerVersion} (${d.releaseDate})`,
         `バイナリ状態: ${d.binary.found ? `導入済み (${d.binary.path})` : `未導入 (${d.binary.path})`}`,
-        d.service.supported
-          ? `Windows サービス: ${d.service.installed ? `登録あり (running=${d.service.running}, start=${d.service.startType})` : "未登録"}`
-          : null,
+        d.service.supported ? `Windows サービス: ${formatService(d.service)}` : null,
         "",
-        "非サービス導入手順:",
+        "導入手順:",
         ...d.steps.flatMap((s) => [`  ${s.step}. ${s.title}`, `     ${s.command}`, ...(s.note ? [`     ※ ${s.note}`] : [])]),
       ]
         .filter((x) => x !== null)
@@ -571,19 +437,6 @@ export async function runCli(argv = process.argv.slice(2)) {
   }
 
   throw new Error(`不明なコマンドです: ${cmd}`);
-}
-
-function idleTimeoutSecFrom(opts, config) {
-  if (opts.idleTimeoutSec === undefined) return config.idleTimeoutSec;
-  const n = Number(opts.idleTimeoutSec);
-  if (!Number.isFinite(n) || n < 0) throw new Error(`--idle-timeout-sec が不正です: ${opts.idleTimeoutSec}（0 以上の秒数）`);
-  return n;
-}
-
-// 管理下で起動している Accelerator にだけウォッチドッグを付ける（管理外のリスナーは止められないので見張らない）。
-function watchdogFor(server, paths, config, opts) {
-  if (!server?.running || !server.managed) return { action: "not-applicable" };
-  return ensureWatchdog(paths, { idleTimeoutSec: idleTimeoutSecFrom(opts, config) });
 }
 
 function isExecutedDirectly() {

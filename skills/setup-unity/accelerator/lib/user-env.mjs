@@ -70,6 +70,7 @@ export function createWindowsUserEnvBackend() {
       encoding: "utf8",
       env: { ...process.env, ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     }).trim();
   return {
     kind: "windows-user-env",
