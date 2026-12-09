@@ -8,7 +8,8 @@
 //   node cli.mjs config set [--cache-dir <dir>] [--persist-dir <dir>] [--max-gb <n> | --max-size <str>]
 //                           [--evict-gb <n> | --evict-size <str>] [--min-free-percent <n>]
 //                           [--host <ip>] [--port <n>] [--http-port <n>] [--binary <path>]
-//                           [--allow-non-loopback] [--dry-run] [--home <dir>] [--json]
+//                           [--allow-non-loopback] [--force] [--dry-run] [--home <dir>] [--json]
+//                           （サービスが管理先と別の --persist で運用中なら既定で拒否し、--force のときだけ書く）
 //                           （サービスは cfg を起動時にしか読まないため、cfg が変わったら再起動の案内を出す）
 //   node cli.mjs cache status [--home <dir>] [--json]
 //   node cli.mjs cache clear [--dry-run] [--home <dir>] [--json]   （サービス停止中のみ）
@@ -40,7 +41,7 @@ import {
 } from "./lib/registry.mjs";
 import { getServerStatus } from "./lib/server.mjs";
 import { clearCache, getCacheStatus } from "./lib/cache.mjs";
-import { diagnoseSetupState } from "./lib/diagnose.mjs";
+import { diagnoseSetupState, isForeignServicePersist } from "./lib/diagnose.mjs";
 import {
   buildInstallPlan,
   detectInstalledBinary,
@@ -243,6 +244,23 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     if (sub === "set") {
+      // 別 --persist で運用中のサービスは共有・別運用の可能性があるため、その cfg を既定では書き換えない。
+      const service = inspectWindowsService();
+      const { config: current } = loadManagerConfig(homeDir);
+      if (isForeignServicePersist(service, current) && !opts.force) {
+        const blocked = {
+          blocked: true,
+          conflict: "external-service-persist",
+          dryRun: Boolean(opts.dryRun),
+          service,
+          reason:
+            `Windows サービス "${service.serviceName}" は管理先と別の --persist（${service.persistDir}）で運用中のため設定を書き換えません` +
+            `（管理先: ${current.persistDir}。そのサービスを管理下へ移す場合だけ --persist-dir と --force を指定してください）。`,
+        };
+        emit(blocked, opts, (d) => `警告（スキップ）: ${d.reason}`);
+        return 2;
+      }
+
       const patch = {};
       if (opts.cacheDir !== undefined) patch.cacheDir = opts.cacheDir;
       if (opts.persistDir !== undefined) patch.persistDir = opts.persistDir;
@@ -260,7 +278,6 @@ export async function runCli(argv = process.argv.slice(2)) {
         dryRun: Boolean(opts.dryRun),
         allowNonLoopback: Boolean(opts.allowNonLoopback),
       });
-      const service = inspectWindowsService();
       // サービスは cfg を起動時にしか読まない。
       const restartRequired = Boolean(saved.acceleratorConfigChanged && service.supported && service.running);
       const res = {

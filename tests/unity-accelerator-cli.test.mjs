@@ -205,6 +205,39 @@ test("config set: サービス稼働中に cfg が変わったときだけ Resta
   assert.equal(second.json.restartRequired, false);
 });
 
+test("別 --persist で運用中のサービスは external-conflict で、config set は --force なしでは cfg を書かない", async () => {
+  const home = makeHome("foreign-persist");
+  const shared = join(home, "shared-persist");
+  mkdirSync(shared, { recursive: true });
+  const sharedCfg = join(shared, "unity-accelerator.cfg");
+  const original = '{"IP":"0.0.0.0","ProtobufPort":10080,"HTTPPort":80}';
+  writeFileSync(sharedCfg, original);
+  const env = { home, persist: shared };
+
+  const status = await runCli(["status", "--json"], { ...env, service: "none", binary: "missing" });
+  assert.equal(status.code, 0, status.stderr);
+  const foreign = await runCli(["status", "--json"], env);
+  assert.equal(foreign.json.diagnosis.state, "external-conflict");
+  assert.ok(foreign.json.diagnosis.conflicts.some((c) => c.code === "external-service-persist"));
+
+  for (const args of [["config", "set", "--json"], ["config", "set", "--persist-dir", shared, "--json"]]) {
+    const blocked = await runCli(args, env);
+    assert.equal(blocked.code, 2, args.join(" "));
+    assert.equal(blocked.json.conflict, "external-service-persist");
+    assert.equal(readFileSync(sharedCfg, "utf8"), original, "--force なしで共有側の cfg を書き換えた");
+  }
+  assert.ok(!existsSync(join(home, "manager.json")), "--force なしで manager.json を書いた");
+
+  const forced = await runCli(["config", "set", "--persist-dir", shared, "--force", "--json"], env);
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.equal(JSON.parse(readFileSync(sharedCfg, "utf8")).IP, "127.0.0.1");
+  assert.equal(forced.json.restartRequired, true);
+
+  // 管理下へ移した後は同じ persist なので、--force なしの config set も通る
+  const after = await runCli(["config", "set", "--json"], env);
+  assert.equal(after.code, 0, after.stderr);
+});
+
 test("cache clear: 待ち受け中は拒否し、止まっていれば中身だけ消す", async () => {
   const home = makeHome("clear");
   const stub = await startStub();

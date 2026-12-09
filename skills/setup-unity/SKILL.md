@@ -211,12 +211,11 @@ flowchart TD
 
 1. **`configured`（導入・設定済み）** — バイナリあり・Windows サービス `UnityAccelerator` が `AUTO_START` かつ稼働中（`--persist` が設定の persist と一致）・`unity-accelerator.cfg` が `127.0.0.1:10080` / HTTP `18080` と一致し待ち受け中・Unity グローバルレジストリ反映済み・ユーザー環境変数 `UNITY_CACHE_SERVER_IMPORT_RESULT_CACHING_ENABLED=1` 設定済み。
    - **何もしない（スキップ）**。Step 3 で「Unity Accelerator: 導入・設定済み（`127.0.0.1:10080`・Windows サービス常駐・上限 50 GiB）」を 1 行報告するだけにする
-2. **`external-conflict`（管理外の既存環境あり）** — Unity グローバル設定に `127.0.0.1:10080` 以外の共有サーバが有効化されている（`external-editor-prefs`）、またはサービスが動いていないのに管理外プロセスが期待ポートを占有している（`external-listener`）。公式サービスが動いているのは正常状態で、競合ではない。
-   - **上書きせず警告してスキップする**。`editor-prefs apply` もコード側で検知して exit 2 で止める。ユーザーが明示的に上書きを指示した場合のみ `--force` を付けて実行する
+2. **`external-conflict`（管理外の既存環境あり）** — Unity グローバル設定に `127.0.0.1:10080` 以外の共有サーバが有効化されている（`external-editor-prefs`）、公式サービスが管理先と別の `--persist` で運用されている（`external-service-persist`。共有・別運用のサーバの cfg を `127.0.0.1` で書き換えない）、またはサービスが動いていないのに管理外プロセスが期待ポートを占有している（`external-listener`）。管理先の `--persist` で公式サービスが動いているのは正常状態で、競合ではない。
+   - **上書きせず警告してスキップする**。`editor-prefs apply` と `config set` もコード側で検知して exit 2 で止める。ユーザーが明示的に上書きを指示した場合のみ `--force` を付けて実行する（別 `--persist` のサービスを管理下へ移すなら `config set --persist-dir <サービスの --persist> --force` の後に管理者で `Restart-Service UnityAccelerator`）
 3. **`partial`（一部未設定）** — 競合は無く、一部だけが入っている状態。`diagnosis.missing` に挙がった不足分だけを冪等に適用する（管理者が要る操作は実行前に確認を取る）:
    - `binary` / `service` → `install plan` に従って導入（インストーラがサービスを登録する）
    - `service-not-running` → 管理者 PowerShell で `sc.exe config UnityAccelerator start= auto; Start-Service UnityAccelerator`（sc.exe は表示名を受け付けないのでサービス名で指定する）
-   - `service-persist` → `config set --persist-dir <サービスの --persist>` で設定側を揃える
    - `manager-config` / `accelerator-config` → `config set --max-gb 50 --evict-gb 40`（`--dry-run` で事前確認可）。出力が再起動を案内したら管理者で `Restart-Service UnityAccelerator`（サービスは cfg を起動時にしか読まない）
    - `server-not-listening` → 管理者で `Restart-Service UnityAccelerator`
    - `editor-prefs` / `import-result-caching` → `editor-prefs apply --endpoint 127.0.0.1:10080`（`--dry-run` で事前確認可。両方を対で冪等に入れる）

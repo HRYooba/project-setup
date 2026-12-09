@@ -5,6 +5,7 @@
 //                          + 期待エンドポイントで待ち受け中 + Unity グローバル設定と取り込み結果キャッシュの環境変数が一致
 //                          → スキップして 1 行報告
 //   2. external-conflict — 管理外の既存環境あり（別エンドポイントの共有 Cache Server が Enabled、
+//                          公式サービスが管理先と別の --persist で運用中、
 //                          またはサービス以外のプロセスが期待ポートを占有）→ 上書きせず警告（--force 時のみ上書き許可）
 //                          公式サービスが動いているのは正常状態で、競合ではない
 //   3. partial           — 競合は無いが一部だけ導入/設定済み → 不足分だけを冪等に適用
@@ -42,6 +43,15 @@ function sameWindowsPath(a, b) {
 }
 
 /**
+ * 公式サービスが管理先と別の --persist（＝別運用の cfg とキャッシュ）を読んでいるか。
+ * 読めない（null）・未登録のときは判定しない。
+ */
+export function isForeignServicePersist(service, config) {
+  if (!service?.supported || !service.installed || !service.persistDir) return false;
+  return !sameWindowsPath(service.persistDir, config.persistDir);
+}
+
+/**
  * PC ローカル Unity Accelerator の状態を 4 分岐へ分類する純粋関数。
  */
 export function diagnoseSetupState({
@@ -67,6 +77,15 @@ export function diagnoseSetupState({
       detail: `Unity グローバル Cache Server に管理外エンドポイント（${editorPrefs.endpoint}）が有効化されています。`,
     });
   }
+  // 別 persist のサービスは共有・別運用の可能性がある。その cfg を 127.0.0.1 で書き換えない。
+  if (isForeignServicePersist(service, config)) {
+    conflicts.push({
+      code: "external-service-persist",
+      detail:
+        `Windows サービス "${service.serviceName}" は管理先と別の --persist（${service.persistDir}）で運用されています` +
+        `（管理先: ${config.persistDir}）。`,
+    });
+  }
   if (serviceSupported && server?.running && !serviceRunning) {
     conflicts.push({
       code: "external-listener",
@@ -77,8 +96,7 @@ export function diagnoseSetupState({
   // 2. 各構成要素の充足
   const binaryInstalled = Boolean(binary?.found);
   const serviceAutoRunning = !serviceSupported || (serviceRunning && isAutoStartService(service.startType));
-  // サービスが別の --persist を読んでいると、このツールが書く cfg は効かない。読めない（null）ときは判定しない。
-  const servicePersistMatches = !serviceInstalled || !service.persistDir || sameWindowsPath(service.persistDir, config.persistDir);
+  const servicePersistMatches = !isForeignServicePersist(service, config);
   const managerConfigured = Boolean(managerConfigExists);
   const acceleratorCfgSynced =
     Boolean(acceleratorConfig) &&
@@ -117,14 +135,6 @@ export function diagnoseSetupState({
       detail:
         `Windows サービス "${service.serviceName}" が自動起動・稼働中ではありません` +
         `（running=${service.running}, startType=${service.startType ?? "unknown"}。管理者で ${serviceAutoStartCommand(service.serviceName)}）`,
-    });
-  }
-  if (!servicePersistMatches) {
-    missing.push({
-      code: "service-persist",
-      detail:
-        `サービスの --persist（${service.persistDir}）が設定の persistDir（${config.persistDir}）と異なります` +
-        `（config set --persist-dir "${service.persistDir}" で揃える）`,
     });
   }
   if (!managerConfigured) {

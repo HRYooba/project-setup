@@ -8,6 +8,7 @@ import {
   SETUP_ACTION,
   SETUP_STATE,
   diagnoseSetupState,
+  isForeignServicePersist,
 } from "../skills/setup-unity/accelerator/lib/diagnose.mjs";
 
 const PERSIST = "C:\\ua\\persist";
@@ -97,10 +98,28 @@ test("分岐 3 (partial): サービスが稼働中なのに期待ポートが応
   assert.match(res.missing[0].detail, /Restart-Service UnityAccelerator/);
 });
 
-test("分岐 3 (partial): サービスの --persist が設定の persistDir と違えば service-persist を挙げる", () => {
-  const res = diagnoseSetupState({ ...CONFIGURED_INPUT, service: { ...SERVICE_RUNNING, persistDir: "D:\\other\\persist" } });
-  assert.equal(res.state, SETUP_STATE.PARTIAL);
-  assert.deepEqual(codes(res), ["service-persist"]);
+test("分岐 2c (external-conflict): 公式サービスが管理先と別の --persist で運用中なら上書きせず保護する", () => {
+  for (const service of [
+    { ...SERVICE_RUNNING, persistDir: "D:\\shared\\persist" },
+    { ...SERVICE_RUNNING, running: false, startType: "AUTO_START", persistDir: "D:\\shared\\persist" },
+  ]) {
+    const res = diagnoseSetupState({ ...CONFIGURED_INPUT, service, server: { running: service.running } });
+    assert.equal(res.state, SETUP_STATE.EXTERNAL_CONFLICT, JSON.stringify(service));
+    assert.equal(res.action, SETUP_ACTION.SKIP_EXTERNAL_CONFLICT);
+    assert.deepEqual(
+      res.conflicts.map((c) => c.code),
+      ["external-service-persist"]
+    );
+    assert.equal(res.checks.servicePersistMatches, false);
+  }
+});
+
+test("isForeignServicePersist: 未登録・persist 不明・同じパス（表記揺れ含む）は別運用とみなさない", () => {
+  assert.equal(isForeignServicePersist(SERVICE_ABSENT, BASE_CONFIG), false);
+  assert.equal(isForeignServicePersist({ ...SERVICE_RUNNING, persistDir: null }, BASE_CONFIG), false);
+  assert.equal(isForeignServicePersist({ ...SERVICE_RUNNING, persistDir: "c:/UA/persist/" }, BASE_CONFIG), false);
+  assert.equal(isForeignServicePersist({ ...SERVICE_RUNNING, persistDir: "D:\\shared\\persist" }, BASE_CONFIG), true);
+  assert.equal(isForeignServicePersist({ supported: false }, BASE_CONFIG), false);
 });
 
 test("分岐 3 (partial): cfg が HTTP ポートまで一致しなければ accelerator-config を挙げる", () => {
