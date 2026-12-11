@@ -40,10 +40,11 @@ Claude Code 用のプロジェクト初期セットアップ plugin。次の ski
 ## インストール
 
 ```
-/plugin install project-setup --marketplace hryooba/project-setup
+/plugin marketplace add hryooba/project-setup
+/plugin install project-setup@hryooba
 ```
 
-scope は `user`（デフォルト）を推奨。全プロジェクトで skill が使えるようになる。
+`<plugin>@<marketplace>` の形で打つと、scope 選択の画面を挟まず user scope にそのまま入る。全プロジェクトで skill が使えるようになる。
 
 ## 使い方
 
