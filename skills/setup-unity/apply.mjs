@@ -416,10 +416,9 @@ cpSync(repoTemplate, repoRoot, { recursive: true });
 const repoStates = walk(repoTemplate)
   .map((f) => relative(repoTemplate, f).split(sep).join("/"))
   .sort();
-const hasCheckoutDispatcher = (() => {
-  const p = join(repoRoot, ".githooks", "post-checkout");
-  return existsSync(p) && readFileSync(p, "utf8").includes("post-checkout.d");
-})();
+// 呼び出し口の有無はファイルの存在で見る（中身で見ると、同じテンプレ同期で setup-github が
+// 後から更新する回に誤って注意が出る）。
+const hasCheckoutHook = existsSync(join(repoRoot, ".githooks", "post-checkout"));
 
 function gitToplevel(dir) {
   try {
@@ -556,12 +555,13 @@ for (const [f, layer] of [...copied.entries()].sort()) {
 }
 console.log("Unity プロジェクト本体（.claude/ の外）:");
 for (const state of projectStates) console.log(`  - ${state}`);
-console.log(`リポジトリのルート（${repoRoot}）:`);
+// 絶対パスは出さない（テンプレ同期は注意行以降の出力を PR 本文へ転記する）。
+console.log(`リポジトリのルート（導入先から ${relative(target, repoRoot).split(sep).join("/") || "."}）:`);
 for (const rel of repoStates) console.log(`  - ${rel}: 配置`);
-if (!hasCheckoutDispatcher) {
+if (!hasCheckoutHook) {
   console.log(
-    "注意: .githooks/post-checkout が post-checkout.d を呼ばないため、子 worktree への StreamingAssets のリンクは動きません" +
-      "（setup-github を導入・更新すると有効になります）。"
+    "注意: .githooks/post-checkout が無いため、子 worktree への StreamingAssets のリンクは動きません" +
+      "（setup-github を導入すると有効になります）。"
   );
 }
 console.log("Markdown（rules / CLAUDE.md）:");

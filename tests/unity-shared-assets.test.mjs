@@ -100,7 +100,7 @@ function assertClean(cwd) {
 
 test("StreamingAssets 丸ごと ignore・追跡 0 件なら StreamingAssets をリンクする", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n/Assets/StreamingAssets.meta\n",
+    gitignore: "/Assets/StreamingAssets\n/Assets/StreamingAssets.meta\n",
     local: { [`${SA}/Video/a.mp4`]: "v", [`${SA}/data.json`]: "{}" },
   });
   const { child } = addWorktree(repo);
@@ -108,6 +108,22 @@ test("StreamingAssets 丸ごと ignore・追跡 0 件なら StreamingAssets を�
   assert.equal(readFileSync(join(child, SA, "Video", "a.mp4"), "utf8"), "v");
   assertClean(child);
   assertClean(repo);
+});
+
+// junction は git からディレクトリに見えるので当たる。symlink には当たらないので張らずに警告する。
+test("末尾 / 付きの ignore パターンでも git status を汚さない", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets/\n",
+    local: { [`${SA}/a.bin`]: "x" },
+  });
+  const { child, res } = addWorktree(repo);
+  if (process.platform === "win32") {
+    assertShared(child, repo, SA);
+  } else {
+    assert.ok(!existsSync(join(child, SA)));
+    assert.match(res.stderr, /末尾 \/ 付きの ignore パターンは symlink に当たりません/);
+  }
+  assertClean(child);
   // 共有の git 設定（info/exclude）は書き換えない
   const exclude = join(repo, ".git", "info", "exclude");
   assert.ok(!existsSync(exclude) || !readFileSync(exclude, "utf8").includes(SA));
@@ -116,17 +132,46 @@ test("StreamingAssets 丸ごと ignore・追跡 0 件なら StreamingAssets を�
 test("サブディレクトリにある Unity プロジェクトも検出する", () => {
   const repo = unityRepo({
     unityRoot: "unity/SMCSim",
-    gitignore: "unity/SMCSim/Assets/StreamingAssets\n",
-    local: { [`unity/SMCSim/${SA}/a.bin`]: "x" },
+    gitignore: "unity/SMCSim/Assets/StreamingAssets\nunity/SMCSim/Assets/Movies\n",
+    tracked: {
+      // Unity プロジェクトの .claude/ に置いた設定は、そのプロジェクトからの相対パスで読む
+      "unity/SMCSim/.claude/worktree-shared-assets.json": JSON.stringify({ paths: ["Assets/Movies"] }),
+    },
+    local: { [`unity/SMCSim/${SA}/a.bin`]: "x", "unity/SMCSim/Assets/Movies/m.mp4": "m" },
   });
   const { child } = addWorktree(repo);
   assertShared(child, repo, `unity/SMCSim/${SA}`);
+  assertShared(child, repo, "unity/SMCSim/Assets/Movies");
+  assertClean(child);
+});
+
+test("StreamingAssets 直下の aa（Addressables のビルド出力）はリンクしない", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets/aa/*\n/Assets/StreamingAssets/aa.meta\n/Assets/StreamingAssets/Video\n",
+    tracked: { [`${SA}/config.json`]: "{}" },
+    local: { [`${SA}/aa/catalog.json`]: "{}", [`${SA}/Video/a.mp4`]: "v" },
+  });
+  const { child } = addWorktree(repo);
+  assertShared(child, repo, `${SA}/Video`);
+  assert.ok(!existsSync(join(child, SA, "aa")));
+  assertClean(child);
+});
+
+test("StreamingAssets 丸ごと ignore でも aa があれば StreamingAssets ではなく aa 以外をリンクする", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets\n",
+    local: { [`${SA}/aa/catalog.json`]: "{}", [`${SA}/Video/a.mp4`]: "v" },
+  });
+  const { child } = addWorktree(repo);
+  assertNotLinked(child, SA);
+  assertShared(child, repo, `${SA}/Video`);
+  assert.ok(!existsSync(join(child, SA, "aa")));
   assertClean(child);
 });
 
 test("StreamingAssets/Video だけ ignore なら Video だけをリンクし、ignore 済みの Video.meta を複製する", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/Video/\n/Assets/StreamingAssets/Video.meta\n",
+    gitignore: "/Assets/StreamingAssets/Video\n/Assets/StreamingAssets/Video.meta\n",
     tracked: { [`${SA}/config.json`]: "{}", "Assets/StreamingAssets.meta": "guid: sa\n" },
     local: { [`${SA}/Video/a.mp4`]: "v", [`${SA}/Video.meta`]: "guid: video\n" },
   });
@@ -156,10 +201,13 @@ test("追跡ファイルと ignore 済みファイルが混在する Video は�
 
 test("StreamingAssets を ignore していない標準構成では何もリンクしない", () => {
   const repo = unityRepo({
-    gitignore: "/Library/\n",
+    gitignore: "/Library/\nThumbs.db\n",
     tracked: { [`${SA}/config.json`]: "{}", [`${SA}/Sub/b.txt`]: "b" },
+    local: { [`${SA}/Thumbs.db`]: "t" },
   });
-  const { child } = addWorktree(repo);
+  const { child, res } = addWorktree(repo);
+  // 名前だけのパターン（Thumbs.db など）に当たるファイルは混在の警告を出さない
+  assert.doesNotMatch(res.stderr, /混在/);
   assertNotLinked(child, SA);
   assertNotLinked(child, `${SA}/Sub`);
   assert.equal(readFileSync(join(child, SA, "Sub", "b.txt"), "utf8"), "b");
@@ -168,7 +216,7 @@ test("StreamingAssets を ignore していない標準構成では何もリン�
 
 test("StreamingAssets.meta だけ追跡していても StreamingAssets をリンクする", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n",
+    gitignore: "/Assets/StreamingAssets\n",
     tracked: { "Assets/StreamingAssets.meta": "guid: sa\n" },
     local: { [`${SA}/a.bin`]: "x" },
   });
@@ -180,7 +228,7 @@ test("StreamingAssets.meta だけ追跡していても StreamingAssets をリン
 
 test("子 worktree に既にあるものは上書きせず、再実行しても壊さない", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n",
+    gitignore: "/Assets/StreamingAssets\n",
     local: { [`${SA}/a.bin`]: "main" },
   });
   const { child } = addWorktree(repo);
@@ -221,7 +269,7 @@ test("切替先のブランチで ignore されなくなったリンクは外す
 
 test("本体 worktree の checkout では何もしない", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n",
+    gitignore: "/Assets/StreamingAssets\n",
     local: { [`${SA}/a.bin`]: "x" },
   });
   const res = gitOk(repo, "checkout", "-q", "-b", "other");
@@ -232,7 +280,7 @@ test("本体 worktree の checkout では何もしない", () => {
 
 test("設定ファイルの paths に書いた ignore 済みディレクトリもリンクし、リポジトリ外を指すものは捨てる", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/Movies/\n/Assets/Tracked/*\n!/Assets/Tracked/keep.txt\n",
+    gitignore: "/Assets/Movies\n/Assets/Tracked/*\n!/Assets/Tracked/keep.txt\n",
     tracked: {
       ".claude/worktree-shared-assets.json": JSON.stringify({
         paths: ["Assets/Movies/Sub", "Assets/Movies", "Assets/Tracked", "../outside", "Assets/Missing"],
@@ -244,7 +292,7 @@ test("設定ファイルの paths に書いた ignore 済みディレクトリ�
   const { child, res } = addWorktree(repo);
   assertShared(child, repo, "Assets/Movies");
   assertNotLinked(child, "Assets/Tracked");
-  assert.match(res.stderr, /"\.\.\/outside" はリポジトリ内の相対パスではない/);
+  assert.match(res.stderr, /"\.\.\/outside" は置き場からの相対パスではない/);
   assert.match(res.stderr, /Assets\/Tracked は配下に追跡ファイルが 1 件ある/);
   assert.doesNotMatch(res.stderr, /Assets\/Missing/);
   assertClean(child);
@@ -252,7 +300,7 @@ test("設定ファイルの paths に書いた ignore 済みディレクトリ�
 
 test("post-checkout.d のスクリプトが失敗しても worktree add は成功し、後続のスクリプトも走る", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n",
+    gitignore: "/Assets/StreamingAssets\n",
     local: { [`${SA}/a.bin`]: "x" },
     extraHooks: { ".githooks/post-checkout.d/00-fail.mjs": "throw new Error('boom');\n" },
   });
@@ -263,7 +311,7 @@ test("post-checkout.d のスクリプトが失敗しても worktree add は成�
 
 test("worktree remove --force はリンク先（本体の素材）を消さない", () => {
   const repo = unityRepo({
-    gitignore: "/Assets/StreamingAssets/\n",
+    gitignore: "/Assets/StreamingAssets\n",
     local: { [`${SA}/Video/a.mp4`]: "v" },
   });
   const { child } = addWorktree(repo);
@@ -282,13 +330,13 @@ test("setup-unity はスクリプトを git のルートの .githooks/post-check
   assert.equal(withoutDispatcher.status, 0, withoutDispatcher.stderr);
   assert.equal(readFileSync(join(root, ...SCRIPT_REL.split("/")), "utf8"), readFileSync(SCRIPT, "utf8"));
   assert.ok(!existsSync(join(unity, ".githooks")));
-  assert.match(withoutDispatcher.stdout, /post-checkout\.d を呼ばないため/);
+  assert.match(withoutDispatcher.stdout, /\.githooks\/post-checkout が無いため/);
 
   const github = spawnSync(process.execPath, [APPLY, root], { encoding: "utf8" });
   assert.equal(github.status, 0, github.stderr);
   const withDispatcher = spawnSync(process.execPath, [APPLY_UNITY, unity], { encoding: "utf8" });
   assert.equal(withDispatcher.status, 0, withDispatcher.stderr);
-  assert.doesNotMatch(withDispatcher.stdout, /post-checkout\.d を呼ばないため/);
+  assert.doesNotMatch(withDispatcher.stdout, /\.githooks\/post-checkout が無いため/);
   // setup-github の再適用で post-checkout.d が消えない
   assert.ok(existsSync(join(root, ...SCRIPT_REL.split("/"))));
   assert.equal(readFileSync(join(root, ".githooks", "post-checkout"), "utf8"), readFileSync(DISPATCHER, "utf8"));
