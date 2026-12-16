@@ -20,7 +20,7 @@
 //   - templates/repo/ の置き先（リポジトリのルート）を求める。git 管理外なら target に置く
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, realpathSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { consolidateSyncState } from "../sync-setup/state.mjs";
@@ -556,7 +556,9 @@ for (const [f, layer] of [...copied.entries()].sort()) {
 console.log("Unity プロジェクト本体（.claude/ の外）:");
 for (const state of projectStates) console.log(`  - ${state}`);
 // 絶対パスは出さない（テンプレ同期は注意行以降の出力を PR 本文へ転記する）。
-console.log(`リポジトリのルート（導入先から ${relative(target, repoRoot).split(sep).join("/") || "."}）:`);
+// rev-parse は実パスを返すので、導入先も実パスへ解決してから比べる（subst ドライブ・junction 経由）。
+const repoRootShown = relative(realpathSync.native(target), realpathSync.native(repoRoot)).split(sep).join("/") || ".";
+console.log(`リポジトリのルート（導入先から ${repoRootShown}）:`);
 for (const rel of repoStates) console.log(`  - ${rel}: 配置`);
 if (!hasCheckoutHook) {
   console.log(

@@ -169,15 +169,28 @@ test("StreamingAssets 丸ごと ignore でも aa があれば StreamingAssets �
   assertClean(child);
 });
 
+test("Addressables を入れていれば aa が無くても StreamingAssets 丸ごとは張らない", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets\n",
+    tracked: { "Packages/manifest.json": JSON.stringify({ dependencies: { "com.unity.addressables": "2.7.6" } }) },
+    local: { [`${SA}/Video/a.mp4`]: "v" },
+  });
+  const { child } = addWorktree(repo);
+  assertNotLinked(child, SA);
+  assertShared(child, repo, `${SA}/Video`);
+  assertClean(child);
+});
+
 test("StreamingAssets/Video だけ ignore なら Video だけをリンクし、ignore 済みの Video.meta を複製する", () => {
   const repo = unityRepo({
     gitignore: "/Assets/StreamingAssets/Video\n/Assets/StreamingAssets/Video.meta\n",
     tracked: { [`${SA}/config.json`]: "{}", "Assets/StreamingAssets.meta": "guid: sa\n" },
     local: { [`${SA}/Video/a.mp4`]: "v", [`${SA}/Video.meta`]: "guid: video\n" },
   });
-  const { child } = addWorktree(repo);
+  const { child, res } = addWorktree(repo);
   assertShared(child, repo, `${SA}/Video`);
   assertNotLinked(child, SA);
+  assert.doesNotMatch(res.stderr, /混在/); // ignore 済みの Video.meta は混在に数えない
   assert.equal(readFileSync(join(child, SA, "config.json"), "utf8"), "{}");
   assert.equal(readFileSync(join(child, SA, "Video.meta"), "utf8"), "guid: video\n");
   assertClean(child);
@@ -264,6 +277,27 @@ test("切替先のブランチで ignore されなくなったリンクは外す
   assert.match(res.stderr, /ignore されていないため、本体へのリンクを外しました/);
   assert.ok(!existsSync(join(child, SA)));
   assert.equal(readFileSync(join(repo, SA, "a.bin"), "utf8"), "x");
+  assertClean(child);
+});
+
+test("設定ファイルから消えたパスのリンクも、ignore されなくなれば外す", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/Movies\n",
+    tracked: { ".claude/worktree-shared-assets.json": JSON.stringify({ paths: ["Assets/Movies"] }) },
+    local: { "Assets/Movies/m.mp4": "m" },
+  });
+  gitOk(repo, "checkout", "-q", "-b", "old");
+  writeFileUnder(repo, ".gitignore", "/Library/\n");
+  gitOk(repo, "rm", "-rq", ".claude");
+  gitOk(repo, "commit", "-qam", "drop shared config");
+  gitOk(repo, "checkout", "-q", "main");
+
+  const { child } = addWorktree(repo);
+  assertShared(child, repo, "Assets/Movies");
+  const res = gitOk(child, "checkout", "-q", "old");
+  assert.match(res.stderr, /Assets\/Movies はこのブランチで ignore されていないため/);
+  assert.ok(!existsSync(join(child, "Assets", "Movies")));
+  assert.equal(readFileSync(join(repo, "Assets", "Movies", "m.mp4"), "utf8"), "m");
   assertClean(child);
 });
 

@@ -11,14 +11,14 @@
 // Windows は junction（管理者権限が要らない）、それ以外は symlink。
 //
 // StreamingAssets 直下の aa/ は Addressables のビルド出力で、worktree ごとに中身が違うので対象外
-// （aa があるときは StreamingAssets 丸ごとではなく、aa 以外のサブディレクトリを張る）。
+// （aa がある・Addressables を入れているときは StreamingAssets 丸ごとではなく、aa 以外のサブディレクトリを張る）。
 //
 // リンクが git status に出るなら張らずに警告する（dir 専用の ignore パターン `foo/` は symlink に
 // 当たらない。junction は git からディレクトリに見えるので当たる）。
 // 本体側の `<dir>.meta` が ignore 済みなら子側へ複製する（Unity が別 GUID で作り直さないように）。
 //
-// 既にあるリンクは、今のブランチで条件を満たさなくなっていれば外す（追跡ファイルがあるときは
-// 外すと削除に見えるので警告だけ出す）。
+// 張ったリンクは worktree ごとの git dir に記録し、checkout のたびに今のブランチで条件を満たすか
+// 確かめる。満たさなくなっていれば外す（追跡ファイルがあるときは外すと削除に見えるので警告だけ出す）。
 //
 // どんな失敗でも checkout は止めない（警告を出して exit 0）。Node 標準モジュールのみ。
 /* global process, console */
@@ -34,6 +34,7 @@ import {
   realpathSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -41,6 +42,8 @@ const STREAMING_ASSETS = "Assets/StreamingAssets";
 const PROJECT_VERSION = "ProjectSettings/ProjectVersion.txt";
 const CONFIG = ".claude/worktree-shared-assets.json";
 const BUILD_OUTPUTS = new Set(["aa"]);
+const ADDRESSABLES = "com.unity.addressables";
+const STATE_FILE = "unity-shared-assets.json";
 const TAG = "[unity-shared-assets]";
 const isWindows = process.platform === "win32";
 const DIR_LINK = isWindows ? "junction" : "dir";
@@ -142,7 +145,10 @@ function childState(top) {
       const f = r.stdout.split("\0");
       const out = new Set();
       // -z -v の出力は「source, linenum, pattern, pathname」の 4 つ組
-      for (let i = 0; i + 3 < f.length; i += 4) if (f[i + 2].includes("/")) out.add(f[i + 3]);
+      // `!` で始まるパターン（再包含）に当たったものは ignore されていない
+      for (let i = 0; i + 3 < f.length; i += 4) {
+        if (f[i + 2].includes("/") && !f[i + 2].startsWith("!")) out.add(f[i + 3]);
+      }
       return out;
     },
     status: (rel) => gitOut(top, ["status", "--porcelain", "--", rel]).trim(),
@@ -164,6 +170,9 @@ function streamingAssetsTargets(child, mainRoot, unityRoot) {
   const targets = [];
   const links = [];
   if (!isRealDir(toFs(mainRoot, sa)) || underLink(child.top, sa)) return { targets, links };
+  // まだビルドしていなくても、Addressables を入れていれば aa はいずれ StreamingAssets に出る。
+  const manifest = toFs(child.top, unityRoot ? `${unityRoot}/Packages/manifest.json` : "Packages/manifest.json");
+  const usesAddressables = existsSync(manifest) && readFileSync(manifest, "utf8").includes(`"${ADDRESSABLES}"`);
 
   let level = [sa];
   while (level.length > 0) {
@@ -172,16 +181,21 @@ function streamingAssetsTargets(child, mainRoot, unityRoot) {
     const ignored = child.ignored(queried.map((d) => `${d}/`));
     // 追跡ファイルを含むディレクトリは、直下の未追跡ファイルが ignore 済みか（＝混在か）も問う。
     const listing = new Map(queried.map((d) => [d, readdirSync(toFs(mainRoot, d), { withFileTypes: true })]));
+    // サブディレクトリの `<名前>.meta` は除く（ディレクトリと一緒に ignore するのが普通の書き方）。
     const looseFiles = queried
       .filter((d) => child.tracked(d) > 0)
-      .flatMap((d) => listing.get(d).filter((e) => e.isFile()).map((e) => `${d}/${e.name}`));
+      .flatMap((d) => {
+        const dirs = new Set(listing.get(d).filter((e) => e.isDirectory()).map((e) => `${e.name}.meta`));
+        return listing.get(d).filter((e) => e.isFile() && !dirs.has(e.name)).map((e) => `${d}/${e.name}`);
+      });
     const ignoredLoose = child.ignoredByPathPattern(looseFiles);
 
     const next = [];
     for (const d of queried) {
       const tracked = child.tracked(d);
       // aa を含む StreamingAssets は丸ごとは張らず、aa 以外を中へ降りて探す。
-      const holdsBuildOutput = d === sa && [...BUILD_OUTPUTS].some((n) => isRealDir(toFs(mainRoot, `${d}/${n}`)));
+      const holdsBuildOutput =
+        d === sa && (usesAddressables || [...BUILD_OUTPUTS].some((n) => isRealDir(toFs(mainRoot, `${d}/${n}`))));
       if (tracked === 0 && ignored.has(`${d}/`) && !holdsBuildOutput) {
         targets.push(d);
         continue;
@@ -254,15 +268,17 @@ function configuredTargets(child, mainRoot, bases) {
 }
 
 // 本体を指す既存リンクが、今のブランチでも条件を満たすか確かめる。
+// 戻り値はリンクが残ったか（記録に残すか）。
 function revalidateLink(child, mainRoot, rel) {
   const dst = toFs(child.top, rel);
+  if (!isLink(dst)) return false; // 消えた・子側の実体に置き換わった
   let pointsToMain;
   try {
     pointsToMain = samePath(dst, toFs(mainRoot, rel));
   } catch {
-    return; // リンク先が無い（本体側で消えた）。子側の持ち物かもしれないので触らない
+    return false; // リンク先が無い（本体側で消えた）。子側の持ち物かもしれないので触らない
   }
-  if (!pointsToMain) return;
+  if (!pointsToMain) return false;
   const tracked = child.tracked(rel);
   if (tracked > 0) {
     warn(
@@ -273,7 +289,9 @@ function revalidateLink(child, mainRoot, rel) {
     unlinkSync(dst);
     removeCopiedMeta(child, mainRoot, rel);
     warn(`${rel} はこのブランチで ignore されていないため、本体へのリンクを外しました`);
+    return false;
   }
+  return true;
 }
 
 // linkShared が複製した `<dir>.meta`（本体と同じ中身で未追跡のもの）を消す。
@@ -285,10 +303,11 @@ function removeCopiedMeta(child, mainRoot, rel) {
   if (readFileSync(metaDst, "utf8") === readFileSync(metaSrc, "utf8")) unlinkSync(metaDst);
 }
 
+// 戻り値はリンクを張ったか。
 function linkShared(child, mainRoot, rel) {
   const dst = toFs(child.top, rel);
   const src = toFs(mainRoot, rel);
-  if (lstatOrNull(dst)) return; // 既にあるもの（前回のリンク・子側の実体）は触らない
+  if (lstatOrNull(dst)) return false; // 既にあるもの（前回のリンク・子側の実体）は触らない
   mkdirSync(dirname(dst), { recursive: true });
   symlinkSync(src, dst, DIR_LINK);
 
@@ -298,7 +317,7 @@ function linkShared(child, mainRoot, rel) {
       `${rel} はリンクすると git status に現れるためリンクしませんでした` +
         `（末尾 / 付きの ignore パターンは symlink に当たりません。/${rel} のように / を外すとリンクできます）`
     );
-    return;
+    return false;
   }
   info(`${rel} → ${src}`);
 
@@ -308,6 +327,26 @@ function linkShared(child, mainRoot, rel) {
   if (existsSync(metaSrc) && !lstatOrNull(metaDst) && child.ignored([meta]).has(meta)) {
     copyFileSync(metaSrc, metaDst);
   }
+  return true;
+}
+
+// 張ったリンクの記録。worktree ごとの git dir に置く（作業ツリーにも他の worktree にも見えない）。
+function readRecorded(gitDir) {
+  try {
+    const v = JSON.parse(readFileSync(join(gitDir, STATE_FILE), "utf8")).links;
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecorded(gitDir, links) {
+  const p = join(gitDir, STATE_FILE);
+  if (links.size === 0) {
+    if (existsSync(p)) unlinkSync(p);
+    return;
+  }
+  writeFileSync(p, JSON.stringify({ links: [...links].sort() }, null, 2) + "\n", "utf8");
 }
 
 /** 祖先が既に対象に入っているパスを落とし、浅い順に並べる（深い方を先に作ると親が実ディレクトリになる）。 */
@@ -338,24 +377,38 @@ function main() {
     .filter((f) => f === PROJECT_VERSION || f.endsWith(`/${PROJECT_VERSION}`))
     .map((f) => f.slice(0, -PROJECT_VERSION.length).replace(/\/$/, ""));
 
-  const found = [
-    ...unityRoots.map((root) => streamingAssetsTargets(child, mainRoot, root)),
-    configuredTargets(child, mainRoot, [...new Set(["", ...unityRoots])]),
+  // 1 か所の失敗（読めないディレクトリなど）で他の Unity プロジェクトや設定まで止めない。
+  const scans = [
+    ...unityRoots.map((root) => [root || ".", () => streamingAssetsTargets(child, mainRoot, root)]),
+    [CONFIG, () => configuredTargets(child, mainRoot, [...new Set(["", ...unityRoots])])],
   ];
-  for (const rel of new Set(found.flatMap((f) => f.links))) {
+  const found = [];
+  for (const [label, scan] of scans) {
     try {
-      revalidateLink(child, mainRoot, rel);
+      found.push(scan());
     } catch (e) {
+      warn(`${label} を調べられませんでした: ${e.message}`);
+    }
+  }
+
+  // 記録にあるリンクも確かめる（設定から消えたパスのリンクは走査では見つからない）。
+  const kept = new Set();
+  for (const rel of new Set([...readRecorded(gitDir), ...found.flatMap((f) => f.links)])) {
+    try {
+      if (revalidateLink(child, mainRoot, rel)) kept.add(rel);
+    } catch (e) {
+      kept.add(rel);
       warn(`${rel} のリンクを確かめられませんでした: ${e.message}`);
     }
   }
   for (const rel of topmost(found.flatMap((f) => f.targets))) {
     try {
-      linkShared(child, mainRoot, rel);
+      if (linkShared(child, mainRoot, rel)) kept.add(rel);
     } catch (e) {
       warn(`${rel} をリンクできませんでした: ${e.message}`);
     }
   }
+  writeRecorded(gitDir, kept);
 }
 
 try {
