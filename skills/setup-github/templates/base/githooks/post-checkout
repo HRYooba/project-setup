@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git LFS の post-checkout を呼ぶだけの hook。setup-github が配布する。
+# Git LFS の post-checkout と、post-checkout.d/*.mjs を呼ぶ hook。setup-github が配布する。
 #
 # core.hooksPath を .githooks に向けている間、git-lfs は自前の hook をここへ置こうとして
 # 既存ファイルがあると撤退する。所有者が git-lfs と setup-github で混ざらないよう、
@@ -8,7 +8,24 @@
 #   - `git lfs install` は不要。「Hook already exists」が出るのは正常な状態。
 #   - `git lfs update --force` は打たないこと（pre-push のブランチ保護ごと消える）。
 #
-# git-lfs が入っていない環境では何もしない（LFS 未使用のリポジトリでも無害）。
+# git-lfs が入っていない環境では LFS を飛ばす（LFS 未使用のリポジトリでも無害）。
 # LFS を使っているのに git-lfs が無い場合は pre-push 側で検出して止める。
-command -v git-lfs >/dev/null 2>&1 || exit 0
-git lfs post-checkout "$@"
+status=0
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs post-checkout "$@" || status=$?
+fi
+
+# post-checkout.d/*.mjs: 他のスキルが checkout 後の処理を差し込む口（名前順に node で実行し、
+# 引数は post-checkout と同じものを渡す）。ここは中身を知らない。
+# node が無い・スクリプトが失敗しても checkout / worktree add は止めない（警告だけ出す）。
+hook_d="$(dirname "$0")/post-checkout.d"
+for script in "$hook_d"/*.mjs; do
+  [ -f "$script" ] || continue
+  if ! command -v node >/dev/null 2>&1; then
+    echo "post-checkout: node が見つからないため $hook_d の処理を飛ばしました" >&2
+    break
+  fi
+  node "$script" "$@" || echo "post-checkout: $script が失敗しました（checkout は完了しています）" >&2
+done
+
+exit $status

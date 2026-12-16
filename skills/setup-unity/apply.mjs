@@ -5,6 +5,8 @@
 // templates/project/ は .claude/ ではなく Unity プロジェクト本体へ配る（常時）:
 // Roslyn analyzer（Assets/Analyzers/。Unity は Assets 配下の RoslynAnalyzer ラベル付き DLL だけを
 // csc へ渡すので置き場所が動作条件そのもの）と、プロジェクト整合性を見る GitHub Actions（.github/）。
+// templates/repo/ は git リポジトリのルートへ配る（常時）: 子 worktree へ StreamingAssets を
+// リンクする post-checkout 処理（.githooks/post-checkout.d/）。
 // Unity 操作の手段は Unity CLI に固定。配備先に OBSOLETE_PATHS のファイルがあれば取り除く。
 // 冪等（再実行安全）。
 //
@@ -13,9 +15,11 @@
 //         (target-dir 省略時は cwd)
 //
 // 依存なし（Node 標準のみ / Node 16.7+ の fs.cpSync を使用）。
-// 外部コマンドは 1 つ。失敗しても続行する（配置は決定的に完了させる）:
-//   git — 公式 unity プラグイン（skills / commands / agents / hooks）を上流から引いて配備先へ入れる
+// 外部コマンドは git だけ。失敗しても続行する（配置は決定的に完了させる）:
+//   - 公式 unity プラグイン（skills / commands / agents / hooks）を上流から引いて配備先へ入れる
+//   - templates/repo/ の置き先（リポジトリのルート）を求める。git 管理外なら target に置く
 
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -402,6 +406,32 @@ for (const f of walk(projectTemplate)) {
 }
 projectStates.sort();
 
+// ---- リポジトリのルートへ配るもの（templates/repo/）----
+// git hook は .githooks/（core.hooksPath）に置かないと動かない。Unity プロジェクトがリポジトリの
+// サブディレクトリにある構成でも hook が効くよう、target ではなく git のルートへ置く。
+// 呼び出し口（.githooks/post-checkout の post-checkout.d 実行）は setup-github が配る。
+const repoTemplate = join(here, "templates", "repo");
+const repoRoot = gitToplevel(target) ?? target;
+cpSync(repoTemplate, repoRoot, { recursive: true });
+const repoStates = walk(repoTemplate)
+  .map((f) => relative(repoTemplate, f).split(sep).join("/"))
+  .sort();
+const hasCheckoutDispatcher = (() => {
+  const p = join(repoRoot, ".githooks", "post-checkout");
+  return existsSync(p) && readFileSync(p, "utf8").includes("post-checkout.d");
+})();
+
+function gitToplevel(dir) {
+  try {
+    return execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
 // ---- レビュー対象フォルダの宣言（setup-github が配る review-config.json へ書く）----
 // 「このリポの自作コードはどこか」はプロジェクト構成を知っている側の事実なので、汎用の
 // setup-github ではなくここが宣言する。読み手は 2 つ（どちらも setup-github の配布物）:
@@ -526,6 +556,14 @@ for (const [f, layer] of [...copied.entries()].sort()) {
 }
 console.log("Unity プロジェクト本体（.claude/ の外）:");
 for (const state of projectStates) console.log(`  - ${state}`);
+console.log(`リポジトリのルート（${repoRoot}）:`);
+for (const rel of repoStates) console.log(`  - ${rel}: 配置`);
+if (!hasCheckoutDispatcher) {
+  console.log(
+    "注意: .githooks/post-checkout が post-checkout.d を呼ばないため、子 worktree への StreamingAssets のリンクは動きません" +
+      "（setup-github を導入・更新すると有効になります）。"
+  );
+}
 console.log("Markdown（rules / CLAUDE.md）:");
 for (const s of mdStates) console.log(`  - .claude/${s}`);
 console.log(`  - .claude/CLAUDE.md: ${claudeMdState}`);
