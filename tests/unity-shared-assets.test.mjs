@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  readdirSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -74,11 +75,17 @@ function addWorktree(repo, name = "child") {
   return { child, res };
 }
 
-function assertLinked(child, repo, rel) {
-  const p = join(child, ...rel.split("/"));
-  assert.ok(existsSync(p), `${rel} が子 worktree に無い`);
-  assert.ok(lstatSync(p).isSymbolicLink(), `${rel} がリンクになっていない`);
-  assert.equal(realpathSync(p), realpathSync(join(repo, ...rel.split("/"))));
+// 本体側 rel の中身がすべて子側から本体の実体として見える（rel 自体のリンクでも、
+// 実ディレクトリの中身ごとのリンクでもよい。後者は dir 専用 ignore パターンの symlink 環境）。
+function assertShared(child, repo, rel) {
+  const src = join(repo, ...rel.split("/"));
+  const dst = join(child, ...rel.split("/"));
+  assert.ok(existsSync(dst), `${rel} が子 worktree に無い`);
+  const entries = readdirSync(src);
+  assert.ok(entries.length > 0);
+  for (const name of entries) {
+    assert.equal(realpathSync(join(dst, name)), realpathSync(join(src, name)), `${rel}/${name} が本体を指していない`);
+  }
 }
 
 function assertNotLinked(child, rel) {
@@ -97,15 +104,13 @@ test("StreamingAssets 丸ごと ignore・追跡 0 件なら StreamingAssets を�
     local: { [`${SA}/Video/a.mp4`]: "v", [`${SA}/data.json`]: "{}" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, SA);
+  assertShared(child, repo, SA);
   assert.equal(readFileSync(join(child, SA, "Video", "a.mp4"), "utf8"), "v");
   assertClean(child);
   assertClean(repo);
-  // dir 専用パターン（末尾 /）は symlink に当たらないので info/exclude で補う。
-  // junction は git からディレクトリに見えるため Windows では補わない。
+  // 共有の git 設定（info/exclude）は書き換えない
   const exclude = join(repo, ".git", "info", "exclude");
-  const excluded = existsSync(exclude) && readFileSync(exclude, "utf8").split(/\r?\n/).includes(`/${SA}`);
-  assert.equal(excluded, process.platform !== "win32");
+  assert.ok(!existsSync(exclude) || !readFileSync(exclude, "utf8").includes(SA));
 });
 
 test("サブディレクトリにある Unity プロジェクトも検出する", () => {
@@ -115,7 +120,7 @@ test("サブディレクトリにある Unity プロジェクトも検出する"
     local: { [`unity/SMCSim/${SA}/a.bin`]: "x" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, `unity/SMCSim/${SA}`);
+  assertShared(child, repo, `unity/SMCSim/${SA}`);
   assertClean(child);
 });
 
@@ -126,7 +131,7 @@ test("StreamingAssets/Video だけ ignore なら Video だけをリンクし、i
     local: { [`${SA}/Video/a.mp4`]: "v", [`${SA}/Video.meta`]: "guid: video\n" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, `${SA}/Video`);
+  assertShared(child, repo, `${SA}/Video`);
   assertNotLinked(child, SA);
   assert.equal(readFileSync(join(child, SA, "config.json"), "utf8"), "{}");
   assert.equal(readFileSync(join(child, SA, "Video.meta"), "utf8"), "guid: video\n");
@@ -168,7 +173,7 @@ test("StreamingAssets.meta だけ追跡していても StreamingAssets をリン
     local: { [`${SA}/a.bin`]: "x" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, SA);
+  assertShared(child, repo, SA);
   assert.equal(readFileSync(join(child, "Assets", "StreamingAssets.meta"), "utf8"), "guid: sa\n");
   assertClean(child);
 });
@@ -179,19 +184,39 @@ test("子 worktree に既にあるものは上書きせず、再実行しても�
     local: { [`${SA}/a.bin`]: "main" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, SA);
+  assertShared(child, repo, SA);
 
   // 2 回目の checkout（ブランチ切替）でもリンクはそのまま
-  gitOk(child, "checkout", "-q", "-b", "child-2");
-  assertLinked(child, repo, SA);
+  const again = gitOk(child, "checkout", "-q", "-b", "child-2");
+  assert.doesNotMatch(again.stderr, /unity-shared-assets\] 警告/);
+  assertShared(child, repo, SA);
 
   // 子側の実体へ置き換えたものは、次の checkout でも上書きしない
-  rmSync(join(child, SA), { recursive: false, force: true });
+  rmSync(join(child, SA), { recursive: true, force: true });
   writeFileUnder(child, `${SA}/a.bin`, "child");
   gitOk(child, "checkout", "-q", "-b", "child-3");
   assertNotLinked(child, SA);
   assert.equal(readFileSync(join(child, SA, "a.bin"), "utf8"), "child");
   assert.equal(readFileSync(join(repo, SA, "a.bin"), "utf8"), "main");
+});
+
+test("切替先のブランチで ignore されなくなったリンクは外す", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets\n",
+    local: { [`${SA}/a.bin`]: "x" },
+  });
+  gitOk(repo, "checkout", "-q", "-b", "no-ignore");
+  writeFileUnder(repo, ".gitignore", "/Library/\n");
+  gitOk(repo, "commit", "-qam", "stop ignoring");
+  gitOk(repo, "checkout", "-q", "main");
+
+  const { child } = addWorktree(repo);
+  assertShared(child, repo, SA);
+  const res = gitOk(child, "checkout", "-q", "no-ignore");
+  assert.match(res.stderr, /ignore されていないため、本体へのリンクを外しました/);
+  assert.ok(!existsSync(join(child, SA)));
+  assert.equal(readFileSync(join(repo, SA, "a.bin"), "utf8"), "x");
+  assertClean(child);
 });
 
 test("本体 worktree の checkout では何もしない", () => {
@@ -210,14 +235,14 @@ test("設定ファイルの paths に書いた ignore 済みディレクトリ�
     gitignore: "/Assets/Movies/\n/Assets/Tracked/*\n!/Assets/Tracked/keep.txt\n",
     tracked: {
       ".claude/worktree-shared-assets.json": JSON.stringify({
-        paths: ["Assets/Movies", "Assets/Tracked", "../outside", "Assets/Missing"],
+        paths: ["Assets/Movies/Sub", "Assets/Movies", "Assets/Tracked", "../outside", "Assets/Missing"],
       }),
       "Assets/Tracked/keep.txt": "k",
     },
-    local: { "Assets/Movies/m.mp4": "m", "Assets/Tracked/big.bin": "b" },
+    local: { "Assets/Movies/m.mp4": "m", "Assets/Movies/Sub/s.mp4": "s", "Assets/Tracked/big.bin": "b" },
   });
   const { child, res } = addWorktree(repo);
-  assertLinked(child, repo, "Assets/Movies");
+  assertShared(child, repo, "Assets/Movies");
   assertNotLinked(child, "Assets/Tracked");
   assert.match(res.stderr, /"\.\.\/outside" はリポジトリ内の相対パスではない/);
   assert.match(res.stderr, /Assets\/Tracked は配下に追跡ファイルが 1 件ある/);
@@ -233,7 +258,7 @@ test("post-checkout.d のスクリプトが失敗しても worktree add は成�
   });
   const { child, res } = addWorktree(repo);
   assert.match(res.stderr, /00-fail\.mjs が失敗しました/);
-  assertLinked(child, repo, SA);
+  assertShared(child, repo, SA);
 });
 
 test("worktree remove --force はリンク先（本体の素材）を消さない", () => {
@@ -242,7 +267,7 @@ test("worktree remove --force はリンク先（本体の素材）を消さな�
     local: { [`${SA}/Video/a.mp4`]: "v" },
   });
   const { child } = addWorktree(repo);
-  assertLinked(child, repo, SA);
+  assertShared(child, repo, SA);
   gitOk(repo, "worktree", "remove", "--force", child);
   assert.equal(readFileSync(join(repo, SA, "Video", "a.mp4"), "utf8"), "v");
 });

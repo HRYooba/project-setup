@@ -59,7 +59,8 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - 対象は、追跡中の `ProjectSettings/ProjectVersion.txt` から見つけた各 Unity プロジェクトの `Assets/StreamingAssets`、または配下の最上位のディレクトリのうち、**ignore 済みで配下に追跡ファイルが 0 件**のもの。追跡ファイルと ignore 済みファイルが混在するディレクトリはリンクせず警告する。子側に既にあるものは上書きしない
    - **`.gitignore` へ `StreamingAssets` を足さない。** Unity 標準では追跡するフォルダで、ignore するかはプロジェクトが決める（ignore していなければ何もしない）
    - `StreamingAssets` 以外も共有したいときは `.claude/worktree-shared-assets.json` に `{ "paths": ["Assets/Movies"] }` のように書く（同じ条件を満たすものだけリンクする）
-   - dir 専用の ignore パターン（`foo/`）は symlink に当たらないため、リンクが `git status` に出る場合は共通 git dir の `info/exclude` へそのパスを足す。本体側の `<dir>.meta` が ignore 済みなら子へ複製する（Unity が別 GUID で作り直さないように）
+   - dir 専用の ignore パターン（`foo/`）は symlink に当たらないため、リンクが `git status` に出る場合は実ディレクトリを作って中身を 1 つずつリンクする（git の設定は書き換えない）。本体側の `<dir>.meta` が ignore 済みなら子へ複製する（Unity が別 GUID で作り直さないように）
+   - 既存のリンクは、切替先のブランチで ignore されなくなっていれば外す。**切替先がその配下にファイルを追跡していると、Windows の git は junction 越しに本体側へ書き込む**（post-checkout は checkout の後に走るので止められない）。そのときは警告が出るので、リンクを外して `git checkout -- <パス>` で戻す
 
 ## 前提（満たされていないと skills が動かない）
 
