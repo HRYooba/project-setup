@@ -16,7 +16,7 @@ description: >
   既存環境を保護しつつ冪等に診断・セットアップする。アプリ本体の置き場（既定 `Assets/App/`）、
   レイヤードアーキテクチャ規約（architecture / class-catalog）の導入有無、レビュー対象を
   そこへ絞るかを実行時に AskUserQuestion で確認する。
-version: 3.25.0
+version: 3.26.0
 argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
 ---
 
@@ -55,6 +55,13 @@ argument-hint: "[導入先ディレクトリ（省略時はカレント）]"
    - `${CLAUDE_PLUGIN_ROOT}` を参照する hook はプラグイン外で解決できないので登録せず警告する
 10. **プロジェクト整合性の GitHub Actions** — `.github/workflows/unity-ci.yml`、`.github/actions/setup-unity-cli/`、`.github/scripts/unity-verify.mjs`。`unity projects verify --strict` だけをラッパー経由で走らせる（Editor もライセンスも secret も要らず 10 秒で返る。ラッパーを噛ませる理由は下記「CI について」）。**テストとコンパイル確認は CI でやらない** — Editor を起こすジョブは 1 回 10 分以上かかり PR ゲートに使えないため、ローカルへ移した。CI に残す理由は git の checkout 側にあり、追跡外の実体を持つ `.meta` のような「clone した人の手元で初めて壊れる」欠陥はここでしか出ない
 11. **PC ローカル Unity Accelerator の冪等セットアップ**（Step 2.8・マシンローカル／リポジトリ無変更）— 同一 PC の複数 worktree / 複数 Unity 案件でアセット取り込みキャッシュを共有するため、ローカル Unity Accelerator（`127.0.0.1:10080`・公式 Windows サービス `UnityAccelerator` の自動起動で常駐・上限 50 GiB / 退避目標 40 GiB）と Unity グローバル Cache Server 設定（Windows レジストリ `HKCU\Software\Unity Technologies\Unity Editor 5.x`）を既存環境を保護しながら冪等に整える。各リポジトリの `ProjectSettings/EditorSettings.asset` は初期値 `m_CacheServerMode: 0`（Use global settings）のまま触らない。Accelerator 停止中も Unity は通常のローカル取り込みへ自動フォールバックする
+12. **子 worktree への StreamingAssets リンク** — `.githooks/post-checkout.d/unity-shared-assets.mjs` を**git リポジトリのルート**へ置く（Unity プロジェクトがサブディレクトリにあっても hook が効く場所）。`git worktree add` や子 worktree でのブランチ切替のたびに、本体 worktree にしか無い素材フォルダを子へリンクする（Windows は junction、他は symlink）。呼び出し口は setup-github の `.githooks/post-checkout` で、setup-github 未導入なら動かない（apply.mjs が注意を出す）
+   - 対象は、追跡中の `ProjectSettings/ProjectVersion.txt` から見つけた各 Unity プロジェクトの `Assets/StreamingAssets`、または配下の最上位のディレクトリのうち、**ignore 済みで配下に追跡ファイルが 0 件**のもの。追跡ファイルと ignore 済みファイルが混在するディレクトリはリンクせず警告する。子側に既にあるものは上書きしない
+   - `StreamingAssets/aa/`（Addressables のビルド出力）は worktree ごとに違うので張らない（`aa` があるか `Packages/manifest.json` に `com.unity.addressables` があれば、`StreamingAssets` 丸ごとではなく `aa` 以外のサブディレクトリを張る）
+   - **`.gitignore` へ `StreamingAssets` を足さない。** Unity 標準では追跡するフォルダで、ignore するかはプロジェクトが決める（ignore していなければ何もしない）
+   - `StreamingAssets` 以外も共有したいときは `.claude/worktree-shared-assets.json` に `{ "paths": ["Assets/Movies"] }` のように書く（同じ条件を満たすものだけリンクする）。置き場は git のルートか Unity プロジェクトの `.claude/` で、paths はその置き場の親からの相対パス
+   - dir 専用の ignore パターン（`foo/`）は symlink に当たらない（junction には当たる）。リンクが `git status` に出るなら張らずに、`/` を外したパターンへの書き換えを促す警告を出す（git の設定は書き換えない）。本体側の `<dir>.meta` が ignore 済みなら子へ複製する（Unity が別 GUID で作り直さないように）
+   - 張ったリンクは worktree ごとの git dir（`unity-shared-assets.json`）に記録し、checkout のたびに確かめ直す。切替先のブランチで ignore されなくなっていれば外す。確かめ直すのは checkout のときだけで、`git pull` / `git merge` / `git reset` では走らない。**切替先がその配下にファイルを追跡していると、Windows の git は junction 越しに本体側へ書き込む**（post-checkout は checkout の後に走るので止められない）。そのときは警告が出るので、リンクを外して `git checkout -- <パス>` で戻す
 
 ## 前提（満たされていないと skills が動かない）
 
@@ -125,6 +132,7 @@ apply.mjs が次を行う:
 - `--architecture` 時は `templates/architecture/` を上から上書きコピー
   （architecture / class-catalog の追加 + folder-structure / coding-standards のレイヤー版差し替え。lint checklist は base に統合済みなので差し替えない）
 - **architecture 導入済みの検知**: `.claude/rules/architecture.md` が既にあれば、`--architecture` 指定なしでも architecture モードを自動継承する（レイヤー版規約が base 版に巻き戻るのを防止）
+- `templates/repo/` を git リポジトリのルートへ**常時**コピーする（上記 12。git 管理外なら `{target}`）
 - `templates/project/` を `{target}/`（**`.claude/` ではなくプロジェクト直下**）へ**常時**コピーする。
   中身は `Assets/Analyzers/`（analyzer の DLL / `.meta` / README）と `.github/`（整合性検査の
   workflow と Unity CLI 導入の composite action）。Unity は `Assets/` 配下にあり `RoslynAnalyzer`
