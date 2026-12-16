@@ -196,9 +196,12 @@ function streamingAssetsTargets(child, mainRoot, unityRoot) {
       // aa を含む StreamingAssets は丸ごとは張らず、aa 以外を中へ降りて探す。
       const holdsBuildOutput =
         d === sa && (usesAddressables || [...BUILD_OUTPUTS].some((n) => isRealDir(toFs(mainRoot, `${d}/${n}`))));
-      if (tracked === 0 && ignored.has(`${d}/`) && !holdsBuildOutput) {
-        targets.push(d);
-        continue;
+      if (tracked === 0 && ignored.has(`${d}/`)) {
+        if (!holdsBuildOutput) {
+          targets.push(d);
+          continue;
+        }
+        info(`${d} は Addressables のビルド出力（aa）が入るため丸ごとは張らず、サブディレクトリだけを張ります（直下のファイルは共有しません）`);
       }
       if (tracked > 0 && (ignored.has(`${d}/`) || looseFiles.some((f) => dirname(f) === d && ignoredLoose.has(f)))) {
         warn(`${d} は追跡ファイルと ignore 済みファイルが混在するためリンクしません（追跡 ${tracked} 件）`);

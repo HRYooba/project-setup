@@ -7,7 +7,8 @@
 //       - pre-push: 保護ブランチへの直 push 拒否（実行時にブランチ検出）＋ Git LFS の実体
 //         アップロード。--no-pre-push を選ぶと保護部分だけ BRANCH_PROTECTION=0 で止め、
 //         LFS 連鎖は残す（ファイルごと消すと LFS が黙って壊れるため削除はしない）
-//       - post-checkout / post-commit / post-merge: Git LFS への委譲のみ
+//       - post-checkout: Git LFS への委譲と、post-checkout.d/*.mjs（他スキルが置く checkout 後処理）の実行
+//       - post-commit / post-merge: Git LFS への委譲のみ
 //       LFS を取り込んでいる理由: core.hooksPath を .githooks へ向けると git-lfs は自前の
 //       hook をここへ置こうとし、既存ファイルがあると撤退する。結果ポインタだけが push され、
 //       clone 側が 404 で落ちる。git-lfs 公式が案内する merge 方式でこちらから呼ぶ

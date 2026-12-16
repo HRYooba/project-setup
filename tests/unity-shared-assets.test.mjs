@@ -160,12 +160,14 @@ test("StreamingAssets 直下の aa（Addressables のビルド出力）はリン
 test("StreamingAssets 丸ごと ignore でも aa があれば StreamingAssets ではなく aa 以外をリンクする", () => {
   const repo = unityRepo({
     gitignore: "/Assets/StreamingAssets\n",
-    local: { [`${SA}/aa/catalog.json`]: "{}", [`${SA}/Video/a.mp4`]: "v" },
+    local: { [`${SA}/aa/catalog.json`]: "{}", [`${SA}/Video/a.mp4`]: "v", [`${SA}/data.json`]: "{}" },
   });
-  const { child } = addWorktree(repo);
+  const { child, res } = addWorktree(repo);
   assertNotLinked(child, SA);
   assertShared(child, repo, `${SA}/Video`);
   assert.ok(!existsSync(join(child, SA, "aa")));
+  assert.ok(!existsSync(join(child, SA, "data.json"))); // 直下のファイルは共有しない
+  assert.match(res.stderr, /丸ごとは張らず/); // git は hook の stdout を stderr へ流す
   assertClean(child);
 });
 
@@ -193,6 +195,23 @@ test("StreamingAssets/Video だけ ignore なら Video だけをリンクし、i
   assert.doesNotMatch(res.stderr, /混在/); // ignore 済みの Video.meta は混在に数えない
   assert.equal(readFileSync(join(child, SA, "config.json"), "utf8"), "{}");
   assert.equal(readFileSync(join(child, SA, "Video.meta"), "utf8"), "guid: video\n");
+  assertClean(child);
+});
+
+// 末尾 / 付きの書き方（大林組 Postshow の実パターン）。symlink には当たらないので POSIX では張らない。
+test("StreamingAssets/Video/ だけ ignore（末尾 /）なら Windows では Video をリンクし、他は張らずに警告する", () => {
+  const repo = unityRepo({
+    gitignore: "/Assets/StreamingAssets/Video/\n",
+    tracked: { [`${SA}/config.json`]: "{}" },
+    local: { [`${SA}/Video/a.mp4`]: "v" },
+  });
+  const { child, res } = addWorktree(repo);
+  if (process.platform === "win32") {
+    assertShared(child, repo, `${SA}/Video`);
+  } else {
+    assert.ok(!existsSync(join(child, SA, "Video")));
+    assert.match(res.stderr, /末尾 \/ 付きの ignore パターンは symlink に当たりません/);
+  }
   assertClean(child);
 });
 
